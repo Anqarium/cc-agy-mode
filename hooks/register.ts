@@ -572,7 +572,9 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
 export const register: Register = on => {
   // The last typed skill's expanded text (skill.prompt comes before turn.start), used once.
   let lastSkill: { skill: string; text: string } | undefined
-  const s: State = { mode: 'off', downUntil: 0, seen: 0, allowed: new Set() }
+  // Every session starts in auto (user's choice 2026-12-04): Claude answers, agy takes over when Claude gives no answer.
+  // No label is drawn until agy takes over or /agy changes the mode.
+  const s: State = { mode: 'auto', downUntil: 0, seen: 0, allowed: new Set() }
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
   // the model's color, after the other modes (the same as auto-model-effort's).

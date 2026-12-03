@@ -18,7 +18,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 
 ## Usage
 
-`/agy` has three modes, per session; every new session starts with it off.
+`/agy` has three modes, per session; every new session starts in `auto` (no label is shown until agy takes over), so Gemini answers by itself when Claude cannot.
 
 | Command | What happens |
 |---|---|
