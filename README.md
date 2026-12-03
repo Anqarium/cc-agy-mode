@@ -49,7 +49,7 @@ The plugin is one hooks module (`hooks/register.ts` with the pure logic in `lib/
 
 - **Subprocess:** `agy --model <gemini model> --input-format stream-json --output-format stream-json [--conversation <id>]` in the session's folder, with the prompt (and the part of the conversation agy has not seen) on its standard input, and the rating call the same way with the rating prompt (the first 8,000 characters of your prompt). agy sends them to Google under your own Antigravity sign-in and acts in the folder with its own tools. Nothing runs while `/agy` is off.
 - **Hooks:** `turn.start` (reads the typed prompt), `turn.step` (answers it with agy; in `auto`, passes Claude's answer through), `command.run` (`/agy`), `session.start` (registers the command), `ui.render` on `SessionMode` (the label in the terminal) and on `AbovePrompt` (the label on the desktop).
-- **Shared state:** it publishes `agy-mode.active` through `$.state`, true while agy-mode answers prompts itself, so a routing plugin can stay quiet.
+- **Shared state:** it publishes `agy-mode.active` through `$.state`, true while agy-mode answers prompts itself, so a routing plugin can stay quiet, and `agy-mode.label` (its label, null otherwise), which token-weather (0.1.4 or newer) draws inside its band row on the desktop; without token-weather the plugin draws the label on a row above the prompt itself. It reads `token-weather.readings` only to tell whether that plugin runs.
 - **Local data:** the last 500 agy answers (rating, model, status, seconds, not your prompt text) in the plugin's own store, for `/agy log`.
 
 ## License

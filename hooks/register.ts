@@ -13,6 +13,8 @@ const RATING_MS = 90_000
 // Shared with other plugins through $.state (contract in types/index.d.ts): true while agy answers, so a routing
 // plugin such as auto-model-effort can stay quiet.
 const activeState = { plugin: 'agy-mode', key: 'active' } as const
+const labelState = { plugin: 'agy-mode', key: 'label' } as const
+const weatherReadings = { plugin: 'token-weather', key: 'readings' } as const
 
 // The label right of the prompt and a notice shown in its place for a few seconds, drawn like auto-model-effort's: the
 // label in the answering model's color (a notice is dim, except a decision's detail line). Module level: $ may only be
@@ -24,6 +26,8 @@ let notice: string | undefined
 let noticeColored = false
 let noticeTimer: Timer | undefined
 let downTimer: Timer | undefined
+// Whether agy-mode answers prompts itself right now (the `active` state): only then is the label shared.
+let activeNow = false
 
 // Whether the label is drawn in the model's color: not while a plain notice replaces it.
 function colored() {
@@ -31,6 +35,13 @@ function colored() {
 }
 
 // The last decision as the lasting label; with `detail` its full line is shown for NOTICE_MS first.
+// The label for token-weather, which draws it in its band row on the desktop: null unless agy-mode is answering.
+function publishLabel($: EngineInterface) {
+  const text = notice ?? lasting
+  const value = activeNow && text ? { text, ...(colored() ? { color: lastingColor, bold: lastingBold } : {}) } : null
+  $.state.set(labelState, value).catch(err => $.ui.log(`agy-mode: the label state was not written: ${String(err)}`))
+}
+
 function show($: EngineInterface, mode: Mode, last: State['last'], detail = false) {
   lasting = label(mode, last)
   const style = labelStyle(mode, last)
@@ -38,6 +49,7 @@ function show($: EngineInterface, mode: Mode, last: State['last'], detail = fals
   lastingBold = !!style.bold
   const full = detail ? labelDetail(mode, last) : undefined
   if (full && full !== lasting) return notify($, full, NOTICE_MS, true)
+  publishLabel($)
   $.ui.invalidate('ui.render')
 }
 
@@ -48,8 +60,10 @@ function notify($: EngineInterface, text: string, ms: number = NOTICE_MS, keepCo
   noticeTimer = $.clock.after(ms, () => {
     notice = undefined
     noticeColored = false
+    publishLabel($)
     $.ui.invalidate('ui.render')
   })
+  publishLabel($)
   $.ui.invalidate('ui.render')
 }
 
@@ -65,6 +79,8 @@ function labelText($: EngineInterface, e: Parameters<EngineInterface['ui']['reso
 }
 
 function publishActive($: EngineInterface, active: boolean) {
+  activeNow = active
+  publishLabel($)
   $.state.set(activeState, active).catch(err => $.ui.log(`agy-mode: the active state was not written: ${String(err)}`))
 }
 
@@ -252,6 +268,9 @@ export const register: Register = on => {
     const inner = await next(e)
     const text = notice ?? lasting
     if (!text || e.surface !== 'desktop' || e.props.hasSurvey) return inner
+    // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
+    const { value: weather } = await $.state.get(weatherReadings)
+    if (Array.isArray(weather) && weather.length > 0) return inner
     const { Box } = $.ui.resolve(e)
     const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
     return el(Box, { flexDirection: 'column' }, el(Box, { justifyContent: 'flex-end' }, right), inner)
