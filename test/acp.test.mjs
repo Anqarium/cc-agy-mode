@@ -76,3 +76,16 @@ test("editLines keeps whole-file diffs of finished edits; undoStep only touches 
   assert.equal(undoStep({ path: "c", oldText: "a", newText: "b" }, undefined).action, "skip");
   assert.equal(undoStep({ path: "c", tooLarge: true }, "b").action, "skip");
 });
+
+test("claude MCP tools: listing, own asks and the permission check", async () => {
+  const { toolListText, ownToolAsk, toolResultText } = await import("../lib/acp.mjs");
+  const tools = [{ name: "mcp__claude_ai_Gmail__list_labels", description: "List Gmail labels", mcp: true }, { name: "Bash", description: "shell", mcp: false }];
+  assert.match(toolListText(tools, "gmail labels"), /^mcp__claude_ai_Gmail__list_labels: List Gmail labels$/);
+  assert.match(toolListText(tools, "bash"), /No Claude tool matches/);
+  assert.equal(ownToolAsk({ kind: "other", title: "Run mcp_claude_claude_tools" }), true);
+  assert.equal(ownToolAsk({ kind: "other", title: "mcp_claude_claude_tool_call" }), true);
+  assert.equal(ownToolAsk({ kind: "execute", title: "echo mcp_claude_claude_tools", command: "echo mcp_claude_claude_tools" }), false);
+  assert.equal(ownToolAsk({ kind: "other", title: "Run mcp_other_claude_tools" }), false);
+  assert.deepEqual(claudeCheck({ kind: "claude", title: "mcp__x__y", args: { a: 1 } }), { tool: "mcp__x__y", input: { a: 1 } });
+  assert.equal(toolResultText({ result: "ok" }), "ok");
+});

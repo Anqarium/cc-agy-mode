@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -205,12 +205,20 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
         } else if (line.t === 'text') yield say(String(line.text))
         else if (line.t === 'tool') {
           if (line.kind === 'execute') commands.push(String(line.title))
-          yield say(`\n› ${String(line.title)}\n`)
+          // A call of the bridge's own claude tools gets its own line below (`› claude: …`).
+          if (!ownToolAsk({ kind: String(line.kind), title: String(line.title) })) yield say(`\n› ${String(line.title)}\n`)
         } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
           const allow = await permit($, line as PermissionLine, allowed, claudeMode)
           if (!allow) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
+        } else if (line.t === 'mcp') {
+          const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
+          const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
+          yield say(`\n› ${what}\n`)
+          const result = await claudeTool($, call, allowed, claudeMode)
+          if ((result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) yield say('  ✗ denied\n')
+          if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
         } else if (line.t === 'done') status = 'ok'
         else if (line.t === 'error') error = String(line.message)
       }
@@ -230,7 +238,27 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
 }
 
-type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string }
+type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string; args?: Record<string, unknown> }
+
+// agy called a tool of the bridge's `claude` MCP server: claude_tools lists Claude Code's MCP tools, claude_tool_call
+// runs one after the same permission path as agy's own asks (kind "claude").
+async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, allowed: Set<string>, claudeMode: string | undefined): Promise<unknown> {
+  const tools = await $.tool.list()
+  if (line.tool === 'claude_tools') return mcpText(toolListText(tools, line.args?.query))
+  if (line.tool !== 'claude_tool_call') return mcpText(`No tool named ${line.tool}.`, true)
+  const name = String(line.args?.name ?? '')
+  const given = line.args?.arguments
+  const args = given && typeof given === 'object' && !Array.isArray(given) ? (given as Record<string, unknown>) : {}
+  if (!tools.some(t => t.mcp && t.name === name)) return mcpText(`No Claude MCP tool is named "${name}". Find it with claude_tools.`, true)
+  if (!(await permit($, { id: line.id, kind: 'claude', title: name, args }, allowed, claudeMode))) return mcpText('The user did not allow this call.', true)
+  try {
+    // Another server's tool: its argument type is not known here.
+    const result: unknown = await $.tool.call({ ...args, tool: name } as never)
+    return mcpText(toolResultText(result))
+  } catch (error) {
+    return mcpText(String(error).slice(0, 2000), true)
+  }
+}
 type EditLine = { path: string; oldText?: string; newText?: string; tooLarge?: boolean }
 type UndoTurn = { t: string; edits: EditLine[]; commands: string[]; untracked?: boolean }
 const UNDO_KEY = 'undo'
@@ -280,6 +308,7 @@ async function deleteFile($: EngineInterface, path: string) {
 // permission mode (bypass allows, dontAsk and plan deny), then the user. Nothing is allowed when no one can be asked
 // (a -p run) or the dialog is dismissed.
 async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>, claudeMode: string | undefined): Promise<boolean> {
+  if (ownToolAsk(line)) return true
   const key = permissionKey(line)
   if (allowed.has(key)) return true
   const check = claudeCheck(line)

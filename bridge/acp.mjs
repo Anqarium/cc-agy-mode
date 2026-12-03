@@ -7,7 +7,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { editLines, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
+import { MCP_TOOLS, editLines, mcpInitialize, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
 
 const out = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 const fail = (message) => {
@@ -24,25 +24,62 @@ try {
   fail("bad request");
 }
 
-// --- answers from the mod ---
+// --- HTTP on 127.0.0.1: the mod's answers, and the `claude` MCP server agy calls ---
+// Two tokens: the mod's (answers to permission questions and tool results) and agy's (the MCP server only), so agy can
+// never answer its own permission questions.
 const token = crypto.randomBytes(24).toString("hex");
+const agyToken = crypto.randomBytes(24).toString("hex");
 const waiting = new Map(); // permission id -> resolve(allow)
-const server = http.createServer((q, s) => {
-  if (q.headers.authorization !== `Bearer ${token}` || q.method !== "POST" || q.url !== "/answer") return s.writeHead(403).end();
+const toolResults = new Map(); // tool call id -> resolve(MCP result)
+let toolCalls = 0;
+const readBody = (q, max) => new Promise((resolve, reject) => {
   let body = "";
-  q.on("data", (c) => { body += c; if (body.length > 10_000) q.destroy(); });
-  q.on("end", () => {
-    try {
-      const { id, allow } = JSON.parse(body);
+  q.on("data", (c) => { body += c; if (body.length > max) { q.destroy(); reject(new Error("too large")); } });
+  q.on("end", () => resolve(body));
+  q.on("error", reject);
+});
+const json = (s, status, value) => s.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+const server = http.createServer(async (q, s) => {
+  try {
+    if (q.method !== "POST") return s.writeHead(q.url === "/mcp" ? 405 : 404).end();
+    if (q.url === "/mcp") {
+      if (q.headers.authorization !== `Bearer ${agyToken}`) return s.writeHead(401).end();
+      const msg = JSON.parse(await readBody(q, 2_000_000));
+      if (msg.id === undefined) return s.writeHead(202).end();
+      const answer = (result) => json(s, 200, { jsonrpc: "2.0", id: msg.id, result });
+      if (msg.method === "initialize") return answer(mcpInitialize(msg.params));
+      if (msg.method === "tools/list") return answer({ tools: MCP_TOOLS });
+      if (msg.method === "tools/call") {
+        const id = ++toolCalls;
+        const result = await new Promise((resolve) => {
+          toolResults.set(id, resolve);
+          out({ t: "mcp", id, tool: String(msg.params?.name ?? ""), args: msg.params?.arguments ?? {} });
+        });
+        return answer(result);
+      }
+      return json(s, 200, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `${msg.method} is not supported` } });
+    }
+    if (q.headers.authorization !== `Bearer ${token}`) return s.writeHead(403).end();
+    if (q.url === "/answer") {
+      const { id, allow } = JSON.parse(await readBody(q, 10_000));
       const resolve = waiting.get(id);
       if (!resolve) return s.writeHead(404).end();
       waiting.delete(id);
       resolve(allow === true);
-      s.writeHead(204).end();
-    } catch {
-      s.writeHead(400).end();
+      return s.writeHead(204).end();
     }
-  });
+    if (q.url === "/tool-result") {
+      const { id, result } = JSON.parse(await readBody(q, 5_000_000));
+      const resolve = toolResults.get(id);
+      if (!resolve) return s.writeHead(404).end();
+      toolResults.delete(id);
+      resolve(result);
+      return s.writeHead(204).end();
+    }
+    s.writeHead(404).end();
+  } catch {
+    if (!s.headersSent) s.writeHead(400).end();
+  }
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 out({ t: "ready", port: server.address().port, token });
@@ -99,13 +136,15 @@ agy.stdout.on("data", async (d) => {
 try {
   const init = await call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   const imagesOk = init?.agentCapabilities?.promptCapabilities?.image === true;
+  // Claude Code's MCP tools, through the mod (agy reaches them as mcp_claude_claude_tools / mcp_claude_claude_tool_call).
+  const mcpServers = req.mcp === false ? [] : [{ type: "http", name: "claude", url: `http://127.0.0.1:${server.address().port}/mcp`, headers: [{ name: "Authorization", value: `Bearer ${agyToken}` }] }];
   let sessionId = req.conversation;
   let models;
   if (sessionId) {
-    const resumed = await call("session/resume", { sessionId, cwd: process.cwd(), mcpServers: [] });
+    const resumed = await call("session/resume", { sessionId, cwd: process.cwd(), mcpServers });
     models = resumed?.models;
   } else {
-    const created = await call("session/new", { cwd: process.cwd(), mcpServers: [] });
+    const created = await call("session/new", { cwd: process.cwd(), mcpServers });
     sessionId = created.sessionId;
     models = created.models;
   }
