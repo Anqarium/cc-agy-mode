@@ -1,0 +1,63 @@
+# cc-agy-mode
+
+A Claude Code plugin (mod: `agy-mode`) that answers your prompts with Gemini through Google's Antigravity CLI (`agy`) instead of Claude, so you can keep working when your Claude usage limit runs out. It works on its own; if the `auto-model-effort` plugin is also installed, that one stays quiet while agy-mode answers.
+
+## Requirements
+
+- Claude Code 2.1.296 or newer (the mod API is in early access and may change between versions).
+- The Antigravity CLI (`agy`, tested with 1.5.21) installed, on your `PATH` and signed in. The plugin only calls the agy harness as a whole, the use Google announced as allowed on 2 December 2026 (calling the agy harness from other harnesses); it does not connect Gemini to Claude Code as a raw model. Check Antigravity's current terms yourself before relying on it. A side Google account is a sensible choice.
+
+## Install
+
+```
+claude plugin marketplace add Anqarium/cc-auto-model-and-effort
+claude plugin install agy-mode@anqarium
+```
+
+Or load it for one session only: `claude --plugin-dir <path to this repo>`. Updates are detected by the `version` in `.claude-plugin/plugin.json`.
+
+## Usage
+
+`/agy` has three modes, per session; every new session starts with it off.
+
+| Command | What happens |
+|---|---|
+| `/agy on` | Every typed prompt is answered by Gemini through agy. No Claude request is made. |
+| `/agy auto` | Claude answers as usual. When a Claude request gives no answer (for example the usage limit), that prompt is answered by Gemini, and the next prompts too for 15 minutes before Claude is tried again. |
+| `/agy off` | Claude answers again and sees agy's answers in the conversation. |
+| `/agy` | Toggles between on and off. |
+| `/agy log` | The last agy answers: model, rating, why agy answered, status, seconds. |
+
+**Which Gemini model:** Hydrogen rates the prompt (0-100, one small agy call with the same rubric auto-model-effort gives Haiku), and the rating picks the model, following Google's [model guide](https://aistudio.google.com/docs/choosing-a-model): trivial → Hydrogen medium, simple → Hydrogen high, moderate → Neon medium, complex → Neon high, expert → Carbon high (Hydrogen is the fast, cheap one for everyday coding; Neon the middle one for multi-file work and debugging; Carbon the deepest and slowest, for the hardest problems). If the rating fails, Neon medium is used.
+
+**What you see:** each answer starts with a line such as `🔷 Gemini Neon · medium (agy)`, then agy's answer, with a `› tool: …` line for every tool agy starts. The terminal also shows a label right of the prompt. Esc stops agy.
+
+**Memory:** each session keeps one agy conversation, so Gemini remembers its own earlier turns, and it is given the part of your Claude conversation it has not seen (up to the last 30,000 characters). A turn that fails does not count as seen.
+
+**Know the limits:**
+
+- agy edits files and runs commands with its own tools, outside Claude Code's permission prompts and `/rewind`.
+- Screenshots are not passed on (the answer says so).
+- Claude Code's MCP servers, skills and hooks are not available to agy.
+- If agy fails (not installed, quota, network), the error is shown and Claude is not asked. `/agy off` switches back.
+- With `/agy auto`, the switch happens when a Claude request returns no answer at all; whether the real usage limit looks exactly like that was only checked with a rejected request (an invalid model id), not with an exhausted limit.
+
+## What the plugin runs and sends
+
+The plugin is one hooks module (`hooks/register.ts` with the pure logic in `lib/`) and has no dependencies. It makes no network requests itself.
+
+- **Subprocess:** `agy --model <gemini model> --input-format stream-json --output-format stream-json [--conversation <id>]` in the session's folder, with the prompt (and the part of the conversation agy has not seen) on its standard input, and the rating call the same way with the rating prompt (the first 8,000 characters of your prompt). agy sends them to Google under your own Antigravity sign-in and acts in the folder with its own tools. Nothing runs while `/agy` is off.
+- **Hooks:** `turn.start` (reads the typed prompt), `turn.step` (answers it with agy; in `auto`, passes Claude's answer through), `command.run` (`/agy`), `session.start` (registers the command), `ui.render` on `SessionMode` (the label).
+- **Shared state:** it publishes `agy-mode.active` through `$.state`, true while agy-mode answers prompts itself, so a routing plugin can stay quiet.
+- **Local data:** the last 500 agy answers (rating, model, status, seconds, not your prompt text) in the plugin's own store, for `/agy log`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+## Development
+
+```
+node --test test/*.test.mjs
+claude plugin validate .
+```

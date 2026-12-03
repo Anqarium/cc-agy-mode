@@ -1,0 +1,251 @@
+// agy-mode: answers prompts with Gemini through Google's Antigravity CLI (`agy`) instead of Claude, so work goes on when
+// the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
+// answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
+import type { EngineInterface, Register, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
+import { RETRY_CLAUDE_MS, TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice } from '../lib/text.mjs'
+
+type Mode = 'off' | 'on' | 'auto'
+const LOG_KEY = 'decisions'
+const LOG_MAX = 500
+const NOTICE_MS = 5000
+const RATING_MS = 90_000
+// Shared with other plugins through $.state (contract in types/index.d.ts): true while agy answers, so a routing
+// plugin such as auto-model-effort can stay quiet.
+const activeState = { plugin: 'agy-mode', key: 'active' } as const
+
+// The label right of the prompt and a notice shown in its place for a few seconds (terminal; the desktop does not
+// draw SessionMode, there the header of each answer names the model). Module level: $ may only be passed to
+// functions declared at the top level of this file (validator rule).
+let lasting: string | undefined
+let notice: string | undefined
+let noticeTimer: Timer | undefined
+let downTimer: Timer | undefined
+
+function setLabel($: EngineInterface, text: string | undefined) {
+  lasting = text
+  $.ui.invalidate('ui.render')
+}
+
+function notify($: EngineInterface, text: string, ms: number = NOTICE_MS) {
+  noticeTimer?.cancel()
+  notice = text
+  noticeTimer = $.clock.after(ms, () => {
+    notice = undefined
+    $.ui.invalidate('ui.render')
+  })
+  $.ui.invalidate('ui.render')
+}
+
+function publishActive($: EngineInterface, active: boolean) {
+  $.state.set(activeState, active).catch(err => $.ui.log(`agy-mode: the active state was not written: ${String(err)}`))
+}
+
+async function record($: EngineInterface, entry: Record<string, unknown>) {
+  const old = ((await $.store.get(LOG_KEY)) as unknown[] | undefined) ?? []
+  const t = new Date(await $.clock.now()).toISOString()
+  await $.store.set(LOG_KEY, [...old, { t, ...entry }].slice(-LOG_MAX))
+}
+
+// Hydrogen rates the prompt (0-100). Never throws: a failed call becomes a note and the default model is used.
+async function rate($: EngineInterface, text: string): Promise<{ score?: number; note?: string }> {
+  try {
+    const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(triageInput(text)), timeoutMs: RATING_MS })
+    const reply = streamText(r.stdout)
+    const score = parseTriage(reply)
+    if (score !== undefined) return { score }
+    return { note: r.exitCode ? `rating exit ${r.exitCode}` : `unparseable: ${reply.slice(0, 40)}` }
+  } catch (error) {
+    return { note: `rating failed: ${String(error).slice(0, 60)}` }
+  }
+}
+
+type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; fallback: boolean }
+type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number }
+
+// Answers the step with agy: its answer text, plus a short line per tool it starts, is streamed as the step's text.
+// A failure is shown and never retried on Claude (Claude may be out of quota). Esc aborts the spawn, which kills the
+// child.
+async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn): AsyncGenerator<TurnStepChunk, AgyOutcome> {
+  const t0 = await $.clock.now()
+  let answer = ''
+  const say = (text: string): TurnStepChunk => {
+    answer += text
+    return { kind: 'text', index: 0, text }
+  }
+  yield say(agyHeader(turn.model, turn.effort, turn.fallback))
+  if (turn.images) yield say(`(${turn.images} screenshot${turn.images > 1 ? 's' : ''} not passed to agy)\n\n`)
+  let conversation = turn.conversation
+  let status = 'no result'
+  let stderr = ''
+  let buffer = ''
+  try {
+    const child = $.process.spawn({ argv: agyArgv(turn.id, conversation), input: agyInput(turn.prompt) })
+    for await (const piece of child) {
+      if (piece.stream === 'stderr') {
+        stderr = (stderr + piece.text).slice(-2000)
+        continue
+      }
+      const { lines, rest } = splitLines(buffer + piece.text)
+      buffer = rest
+      for (const line of lines) {
+        const ev = agyEvent(line)
+        if (!ev) continue
+        if (ev.conversation) conversation = ev.conversation
+        if (ev.text) yield say(ev.text)
+        if (ev.tool) yield say(`\n› ${ev.tool}\n`)
+        if (ev.result) {
+          status = ev.result.ok ? 'ok' : `error: ${ev.result.error ?? 'unknown'}`
+          conversation = ev.result.conversation || conversation
+        }
+      }
+    }
+    const end = await child.result
+    if (status === 'no result' && end?.code) status = `exit ${end.code}`
+  } catch (error) {
+    status = `could not run: ${String(error).slice(0, 160)}`
+  }
+  if (signal.aborted) status = 'aborted'
+  if (status !== 'ok' && status !== 'aborted') {
+    yield say(`\n\n⚠ agy ${status}${stderr.trim() ? `\n${stderr.trim().slice(-400)}` : ''}\nClaude was not asked. /agy off switches back to Claude.`)
+  }
+  const done = !signal.aborted
+  if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
+  return { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: done ? 'end_turn' : null, usage: null }, conversation, status, seconds }
+}
+
+// The session's state, one object so top-level functions (which may take $) can read and change it.
+type State = {
+  mode: Mode
+  // /agy auto: until when prompts go straight to agy because Claude gave no answer (ms timestamp).
+  downUntil: number
+  // agy's own conversation for this session, and how many of the session's messages it has seen, so each agy turn is
+  // given only what it missed.
+  conversation?: string
+  seen: number
+  // The typed prompt of the running turn: `before` is how many messages precede it. Used by one agy answer.
+  turn?: { text: string; images: number; before: number; used: boolean }
+  last?: { model: string; effort: string }
+}
+
+// Rating, spawn, log, and what the next turn needs to know.
+async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal, s: State, via: 'on' | 'auto'): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  const t = s.turn!
+  t.used = true
+  notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
+  const rated = await rate($, t.text)
+  const pick = agyModel(rated.score)
+  notify($, label(s.mode, pick) ?? '', NOTICE_MS)
+  const all = await $.session.messages()
+  const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
+  const out = yield* runAgy($, e, signal, {
+    prompt: agyPrompt(t.text, history),
+    model: pick.model,
+    effort: pick.effort,
+    id: pick.id,
+    conversation: s.conversation,
+    images: t.images,
+    fallback: via === 'auto',
+  })
+  s.conversation = out.conversation ?? s.conversation
+  if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
+  s.last = { model: pick.model, effort: pick.effort }
+  setLabel($, label(s.mode, s.last))
+  await record($, {
+    id: pick.id,
+    level: pick.level,
+    score: rated.score ?? null,
+    via: via === 'auto' ? 'auto (Claude gave no answer)' : 'on',
+    status: out.status,
+    seconds: out.seconds,
+    ...(rated.note ? { note: rated.note } : {}),
+    ...(t.images ? { images: t.images } : {}),
+  })
+  return out.result
+}
+
+export const register: Register = on => {
+  const s: State = { mode: 'off', downUntil: 0, seen: 0 }
+
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const text = notice ?? lasting
+    if (!text || e.surface === 'desktop') return next(e)
+    return next({ ...e, props: { ...e.props, modes: [...e.props.modes, text] } })
+  })
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'agy',
+      description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, log)',
+      argumentHint: '[on|off|auto|log]',
+    })
+    publishActive($, false)
+    return next(e)
+  })
+
+  on('command.run', { command: 'agy' }, async ($, e) => {
+    const result = agyCommand(e.args, s.mode)
+    if (result.log) return { text: logSummary((await $.store.get(LOG_KEY)) as Parameters<typeof logSummary>[0]) }
+    s.mode = result.mode as Mode
+    s.downUntil = 0
+    downTimer?.cancel()
+    publishActive($, isActive(s.mode, await $.clock.now()))
+    setLabel($, label(s.mode, s.last))
+    notify($, modeNotice(s.mode))
+    return { text: result.message }
+  })
+
+  // The typed prompt; a turn without one (a background agent's notification, a continuation) goes to Claude.
+  on('turn.start', async ($, e, next) => {
+    s.turn = undefined
+    if (s.mode !== 'off' && e.text.trim()) {
+      const messages = await $.session.messages()
+      const apiMessages = (await $.session.messages({ as: 'api' })) as { role?: string; content?: unknown }[]
+      const lastUser = [...apiMessages].reverse().find(m => m?.role === 'user')
+      const images = Array.isArray(lastUser?.content) ? (lastUser.content as { type?: string }[]).filter(b => b?.type === 'image').length : 0
+      // The prompt being submitted is already the last message; agy gets it apart from what it missed.
+      const tail = messages[messages.length - 1]
+      const before = tail?.role === 'user' && tail.text.trim() === e.text.trim() ? messages.length - 1 : messages.length
+      s.turn = { text: e.text, images, before, used: false }
+    }
+    return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined || s.mode === 'off' || !s.turn || s.turn.used) return yield* next(e)
+    const now = await $.clock.now()
+    if (routeFor(s.mode, now, s.downUntil) === 'agy') return yield* answerWithAgy($, e, next.signal, s, s.mode === 'on' ? 'on' : 'auto')
+
+    // /agy auto, Claude first. An opaque 'engine' chunk is bookkeeping (a usage-limit reply streams only one, with
+    // usage and stopReason null): it does not count as an answer, and is held back so a failed attempt draws nothing
+    // above the Gemini answer.
+    const stream = next(e)
+    const held: TurnStepChunk[] = []
+    let gotContent = false
+    for await (const chunk of stream) {
+      if (chunk.kind === 'engine' && !gotContent) {
+        held.push(chunk)
+        continue
+      }
+      if (!gotContent) {
+        gotContent = true
+        for (const h of held) yield h
+        held.length = 0
+      }
+      yield chunk
+    }
+    const result = await stream.result
+    if (gotContent || result.usage !== null || result.stopReason !== null || next.signal.aborted) {
+      for (const h of held) yield h
+      return result
+    }
+    // Claude gave no answer: Gemini takes this prompt, and the next ones for a while.
+    s.downUntil = (await $.clock.now()) + RETRY_CLAUDE_MS
+    publishActive($, true)
+    downTimer?.cancel()
+    downTimer = $.clock.after(RETRY_CLAUDE_MS, () => publishActive($, s.mode === 'on'))
+    notify($, takeoverNotice, 8000)
+    return yield* answerWithAgy($, e, next.signal, s, 'auto')
+  })
+}

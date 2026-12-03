@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AGY_DEFAULT, RETRY_CLAUDE_MS, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+
+test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
+  assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
+  assert.equal(agyModel(15).id, "gemini-4-hydrogen-high");
+  assert.equal(agyModel(30).id, "gemini-4-neon-medium");
+  assert.equal(agyModel(50).id, "gemini-4-neon-high");
+  assert.equal(agyModel(88).id, "gemini-4-carbon-high");
+  assert.equal(agyModel(88).level, "expert");
+  assert.equal(agyModel(undefined).id, `${AGY_DEFAULT[0]}-${AGY_DEFAULT[1]}`);
+  assert.equal(agyModel(undefined).level, undefined);
+  assert.equal(levelFor(5), "trivial");
+  assert.equal(levelFor(6), "simple");
+  assert.equal(levelFor(100), "expert");
+});
+
+test("the rating: a bare integer only; the prompt goes inside task tags, cut when huge", () => {
+  assert.equal(parseTriage("42\n"), 42);
+  assert.equal(parseTriage(" 7. "), 7);
+  assert.equal(parseTriage("101"), undefined);
+  assert.equal(parseTriage("The task is hard"), undefined);
+  assert.equal(parseTriage(""), undefined);
+  const input = triageInput("mimari nedir?");
+  assert.match(input, /<task>\nmimari nedir\?\n<\/task>/);
+  assert.match(input, /Reply with the integer only\.$/);
+  assert.ok(triageInput("a".repeat(TRIAGE_CHARS * 3)).length < TRIAGE_CHARS + 2500);
+});
+
+test("agyArgv / agyInput: stream-json both ways, the conversation only when known, the prompt over stdin", () => {
+  assert.deepEqual(agyArgv("gemini-4-neon-medium"), ["agy", "--model", "gemini-4-neon-medium", "--input-format", "stream-json", "--output-format", "stream-json"]);
+  assert.deepEqual(agyArgv("x", "c1").slice(-2), ["--conversation", "c1"]);
+  const line = agyInput('şeftali "tırnak"\nikinci satır');
+  assert.equal(line.trim().split("\n").length, 1);
+  assert.deepEqual(JSON.parse(line), { event: "user", message: { content: 'şeftali "tırnak"\nikinci satır' } });
+});
+
+test("splitLines / agyEvent / streamText: init, text, tool start, result; pieces cut mid-line", () => {
+  assert.deepEqual(splitLines('{"a":1}\n{"b":'), { lines: ['{"a":1}'], rest: '{"b":' });
+  assert.deepEqual(agyEvent('{"event":"init","conversation_id":"c1"}'), { conversation: "c1" });
+  assert.deepEqual(agyEvent('{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"merhaba"}}'), { text: "merhaba" });
+  assert.deepEqual(
+    agyEvent('{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"Get-ChildItem   lib"}}}}'),
+    { tool: "run_command: Get-ChildItem lib" },
+  );
+  assert.equal(agyEvent('{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command"}}'), null);
+  assert.deepEqual(agyEvent('{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1"}}'), { result: { ok: true, error: undefined, conversation: "c1" } });
+  assert.equal(agyEvent('{"event":"result","result":{"status":"ERROR","error":"quota"}}').result.ok, false);
+  assert.equal(agyEvent("not json"), null);
+  const out = ['{"event":"init","conversation_id":"c"}', '{"event":"step_update","step_update":{"text_delta":"1"}}', '{"event":"step_update","step_update":{"text_delta":"5"}}', '{"event":"result","result":{"status":"SUCCESS"}}'].join("\n");
+  assert.equal(parseTriage(streamText(out)), 15);
+});
+
+test("historyText / agyPrompt: what agy missed goes before the prompt, newest kept when long", () => {
+  const msgs = [
+    { role: "user", text: "dosyayı düzelt", toolUses: [] },
+    { role: "assistant", text: "Düzelttim.", toolUses: [{ name: "Edit" }] },
+    { role: "user", text: "", toolUses: [] },
+  ];
+  assert.equal(historyText(msgs), "User: dosyayı düzelt\n\nAssistant: Düzelttim. [tool Edit]");
+  assert.equal(historyText([]), "");
+  assert.equal(historyText([{ role: "user", text: "a".repeat(50) }], 20).length, 21);
+  assert.equal(agyPrompt("soru", ""), "soru");
+  assert.match(agyPrompt("soru", "User: x"), /<history>\nUser: x\n<\/history>[\s\S]*soru$/);
+});
+
+test("routeFor / isActive: on always agy, off always Claude, auto Claude until it gave no answer, then agy for a while", () => {
+  assert.equal(routeFor("on", 0), "agy");
+  assert.equal(routeFor("off", 0, 10 ** 12), "claude");
+  assert.equal(routeFor("auto", 100), "claude");
+  assert.equal(routeFor("auto", 100, 200), "agy");
+  assert.equal(routeFor("auto", 200, 200), "claude");
+  assert.ok(RETRY_CLAUDE_MS > 0);
+  assert.equal(isActive("on", 0), true);
+  assert.equal(isActive("auto", 100), false);
+  assert.equal(isActive("auto", 100, 200), true);
+});

@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice } from "../lib/text.mjs";
+
+test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the log, unknown keeps the mode", () => {
+  assert.equal(agyCommand("", "off").mode, "on");
+  assert.equal(agyCommand("", "auto").mode, "off");
+  assert.equal(agyCommand("ON", "off").mode, "on");
+  assert.equal(agyCommand("auto", "off").mode, "auto");
+  assert.equal(agyCommand("off", "on").mode, "off");
+  assert.equal(agyCommand("log", "on").log, true);
+  const bad = agyCommand("maybe", "auto");
+  assert.equal(bad.mode, "auto");
+  assert.match(bad.message, /Usage: \/agy/);
+  assert.match(agyCommand("on", "off").message, /permission prompts/);
+  assert.match(agyCommand("auto", "off").message, /15 minutes/);
+  assert.doesNotMatch(agyCommand("on", "off").message, /^agy-mode/);
+});
+
+test("label, notice, header and names", () => {
+  assert.equal(displayName("gemini-4-neon"), "Gemini Neon");
+  assert.equal(label("off"), undefined);
+  assert.equal(label("on"), "🔷 agy on");
+  assert.equal(label("auto", { model: "gemini-4-carbon", effort: "high" }), "🔷 Gemini Carbon · high · agy auto");
+  assert.match(modeNotice("auto"), /Gemini takes over/);
+  assert.equal(agyHeader("gemini-4-neon", "medium"), "🔷 Gemini Neon · medium (agy)\n\n");
+  assert.match(agyHeader("gemini-4-neon", "medium", true), /Claude gave no answer/);
+});
+
+test("logSummary: counts, the failed ones, the local clock", () => {
+  assert.equal(logSummary([]), "No agy answers yet.");
+  const log = logSummary([
+    { t: "2026-12-03T10:00:00.000Z", id: "gemini-4-neon-medium", level: "moderate", score: 30, via: "on", status: "ok", seconds: 12 },
+    { t: "2026-12-03T10:05:00.000Z", id: "gemini-4-neon-medium", via: "auto (Claude gave no answer)", status: "error: quota", note: "unparseable: x" },
+  ]);
+  assert.match(log, /2 agy answers · 1 not ok/);
+  assert.match(log, /gemini-4-neon-medium {2}moderate \(30\) · on · 12s/);
+  assert.match(log, /unrated · auto \(Claude gave no answer\) · error: quota \(unparseable: x\)/);
+});
