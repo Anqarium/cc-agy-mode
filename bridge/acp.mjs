@@ -111,8 +111,9 @@ try {
   out({ t: "session", id: sessionId });
   const known = models?.availableModels?.map((m) => m.modelId);
   if (known?.length && !known.includes(req.model)) throw new Error(`model ${req.model} is not offered (${known.filter((id) => id.startsWith("gemini")).join(", ")})`);
-  // default: agy asks before commands and edits as its own settings say; each ask comes to the mod.
-  await call("session/set_mode", { sessionId, modeId: "default" });
+  // The mode the mod derived from Claude Code's (default asks before commands and edits as agy's settings say); each
+  // ask comes to the mod.
+  await call("session/set_mode", { sessionId, modeId: ["default", "accept-edits", "auto", "plan"].includes(req.mode) ? req.mode : "default" });
   await call("session/set_model", { sessionId, modelId: req.model });
   if (req.images?.length && !imagesOk) throw new Error("agy takes no images over ACP");
   out({ t: "sent" });

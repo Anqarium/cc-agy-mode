@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, bridgeRequest, claudeCheck, permissionKey, permissionQuestion } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, unasked } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -165,7 +165,7 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
 // and the conversation goes on through session/resume. `sent` says whether the prompt went out: before that a failure
 // (no node, agy would not start, resume refused) may fall back to the stream-json path; after it, never, or agy's
 // edits and commands would happen twice.
-async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string }> {
+async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string }> {
   const t0 = await $.clock.now()
   let answer = ''
   const say = (text: string): TurnStepChunk => {
@@ -180,7 +180,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let buffer = ''
   let answers: { port: number; token: string } | undefined
   try {
-    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images }) })
+    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode) }) })
     for await (const piece of child) {
       if (piece.stream === 'stderr') {
         stderr = (stderr + piece.text).slice(-2000)
@@ -203,7 +203,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
         } else if (line.t === 'text') yield say(String(line.text))
         else if (line.t === 'tool') yield say(`\n› ${String(line.title)}\n`)
         else if (line.t === 'permission') {
-          const allow = await permit($, line as PermissionLine, allowed)
+          const allow = await permit($, line as PermissionLine, allowed, claudeMode)
           if (!allow) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
         } else if (line.t === 'done') status = 'ok'
@@ -227,9 +227,10 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
 
 type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string }
 
-// agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then the
-// user. Nothing is allowed when no one can be asked (a -p run) or the dialog is dismissed.
-async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>): Promise<boolean> {
+// agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then its
+// permission mode (bypass allows, dontAsk and plan deny), then the user. Nothing is allowed when no one can be asked
+// (a -p run) or the dialog is dismissed.
+async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>, claudeMode: string | undefined): Promise<boolean> {
   const key = permissionKey(line)
   if (allowed.has(key)) return true
   const check = claudeCheck(line)
@@ -239,9 +240,11 @@ async function permit($: EngineInterface, line: PermissionLine, allowed: Set<str
       if (verdict.decision === 'allow') return true
       if (verdict.decision === 'deny') return false
     } catch {
-      // no verdict: the user decides
+      // no verdict: the mode or the user decides
     }
   }
+  const byMode = unasked(claudeMode)
+  if (byMode !== undefined) return byMode
   try {
     const choice = await $.ui.ask(permissionQuestion(line), { options: [ALLOW, ALLOW_SESSION, DENY], header: 'agy' })
     if (choice === ALLOW_SESSION) allowed.add(key)
@@ -315,6 +318,8 @@ type State = {
   last?: { model: string; effort: string; level?: string; score?: number }
   // What the user allowed "for this session" in agy's permission questions.
   allowed: Set<string>
+  // Claude Code's permission mode at the last typed prompt (default, acceptEdits, auto, bypassPermissions, ...).
+  permissionMode?: string
 }
 
 // Rating, spawn, log, and what the next turn needs to know.
@@ -331,7 +336,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
   let out: AgyOutcome & { error?: string }
   let path = 'acp'
-  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed)
+  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode)
   if (bridged.sent || bridged.status === 'aborted') out = bridged
   else {
     // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
@@ -422,6 +427,12 @@ export const register: Register = on => {
     show($, s.mode, s.last)
     notify($, modeNotice(s.mode))
     return { text: result.message }
+  })
+
+  // Claude Code's permission mode reaches a plugin on each submitted prompt; agy follows it.
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    s.permissionMode = e.permission_mode
+    return next(e)
   })
 
   on('skill.prompt', async ($, e, next) => {

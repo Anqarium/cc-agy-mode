@@ -38,5 +38,21 @@ test("promptBlocks adds images only when agy takes them; the request is one JSON
   assert.deepEqual(promptBlocks("hi", images, false), [{ type: "text", text: "hi" }]);
   const line = bridgeRequest({ model: "m", prompt: "a\nb" });
   assert.equal(line.split("\n").length, 2);
-  assert.deepEqual(JSON.parse(line), { model: "m", prompt: "a\nb", images: [] });
+  assert.deepEqual(JSON.parse(line), { model: "m", prompt: "a\nb", images: [], mode: "default" });
+});
+
+test("agy follows Claude Code's permission mode", async () => {
+  const { agyMode, unasked } = await import("../lib/acp.mjs");
+  assert.equal(agyMode("default"), "default");
+  assert.equal(agyMode(undefined), "default");
+  assert.equal(agyMode("acceptEdits"), "accept-edits");
+  assert.equal(agyMode("auto"), "auto");
+  assert.equal(agyMode("bypassPermissions"), "auto");
+  assert.equal(agyMode("plan"), "plan");
+  assert.equal(unasked("bypassPermissions"), true);
+  assert.equal(unasked("dontAsk"), false);
+  assert.equal(unasked("plan"), false);
+  assert.equal(unasked("auto"), undefined);
+  assert.equal(unasked("default"), undefined);
+  assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p", mode: "auto" })).mode, "auto");
 });
