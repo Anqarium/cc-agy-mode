@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
   assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
@@ -89,4 +89,17 @@ test("claudeDownUntil: a full window's reset (plus margin) governs; otherwise th
   assert.deepEqual(claudeDownUntil([{ kind: "five_hour", percentUsed: 100 }], now), fixed);
   assert.deepEqual(claudeDownUntil([{ kind: "five_hour", percentUsed: 100, resetsAt: at(-1) }], now), fixed);
   assert.deepEqual(claudeDownUntil(undefined, now), fixed);
+});
+
+test("screenshots: image blocks are read, the note names the files, the prompt carries it", () => {
+  const content = [{ type: "text", text: "hi" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "QUJD" } }, { type: "image", source: { type: "url", url: "x" } }];
+  assert.deepEqual(imageBlocks(content), [{ mediaType: "image/jpeg", data: "QUJD" }]);
+  assert.deepEqual(imageBlocks("plain text"), []);
+  assert.equal(imageExt("image/jpeg"), "jpg");
+  assert.equal(imageExt("image/unknown"), "png");
+  assert.match(imageNote(["C:/t/a.png"]), /an image\. Look at it with your file tool: C:\/t\/a\.png/);
+  assert.match(imageNote(["a", "b"]), /2 images\. Look at them/);
+  assert.equal(agyPrompt("p", "", "NOTE"), "p\n\nNOTE");
+  const withHistory = agyPrompt("p", "H", "NOTE");
+  assert.ok(withHistory.includes("<history>\nH\n</history>") && withHistory.endsWith("p\n\nNOTE"));
 });

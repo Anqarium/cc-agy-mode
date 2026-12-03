@@ -38,14 +38,14 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 **Know the limits:**
 
 - agy edits files and runs commands with its own tools, outside Claude Code's permission prompts and `/rewind`.
-- Screenshots are not passed on (the answer says so).
+- Screenshots reach agy as files: the plugin writes them to a temporary folder (`agy-mode-<turn>` in your temp directory), names the paths in the prompt so agy looks at them with its file tool, and deletes the folder when the turn ends. How well Gemini reads a screenshot depends on the model (Hydrogen is small); the answer says when they could not be passed.
 - Claude Code's MCP servers, skills and hooks are not available to agy.
 - If agy fails (not installed, quota, network), the error is shown and Claude is not asked. `/agy off` switches back.
 - With `/agy auto`, the switch happens when a Claude request returns no answer at all; whether the real usage limit looks exactly like that was only checked with a rejected request (an invalid model id), not with an exhausted limit.
 
 ## What the plugin runs and sends
 
-The plugin is one hooks module (`hooks/register.ts` with the pure logic in `lib/`) and has no dependencies. It makes no network requests itself.
+The plugin is one hooks module (`hooks/register.ts` with the pure logic in `lib/`) and has no dependencies. It makes no network requests itself. A turn with screenshots also runs a short PowerShell (Windows) or `sh`/`base64`/`rm` (elsewhere) command to write and remove the temporary image files.
 
 - **Subprocess:** `agy --model <gemini model> --input-format stream-json --output-format stream-json [--conversation <id>]` in the session's folder, with the prompt (and the part of the conversation agy has not seen) on its standard input, and the rating call the same way with the rating prompt (the first 8,000 characters of your prompt). agy sends them to Google under your own Antigravity sign-in and acts in the folder with its own tools. Nothing runs while `/agy` is off.
 - **Hooks:** `turn.start` (reads the typed prompt), `turn.step` (answers it with agy; in `auto`, passes Claude's answer through), `command.run` (`/agy`), `session.start` (registers the command), `ui.render` on `SessionMode` (the label).

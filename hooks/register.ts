@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, claudeDownUntil, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -60,7 +60,7 @@ async function rate($: EngineInterface, text: string): Promise<{ score?: number;
   }
 }
 
-type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; fallback: boolean }
+type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; imagesPassed: boolean; fallback: boolean }
 type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number }
 
 // Answers the step with agy: its answer text, plus a short line per tool it starts, is streamed as the step's text.
@@ -74,7 +74,10 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
     return { kind: 'text', index: 0, text }
   }
   yield say(agyHeader(turn.model, turn.effort, turn.fallback))
-  if (turn.images) yield say(`(${turn.images} screenshot${turn.images > 1 ? 's' : ''} not passed to agy)\n\n`)
+  if (turn.images) {
+    const plural = turn.images > 1 ? 's' : ''
+    yield say(turn.imagesPassed ? `(${turn.images} screenshot${plural} passed to agy as file${plural})\n\n` : `(${turn.images} screenshot${plural} could not be passed to agy)\n\n`)
+  }
   let conversation = turn.conversation
   let status = 'no result'
   let stderr = ''
@@ -115,6 +118,39 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
   return { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: done ? 'end_turn' : null, usage: null }, conversation, status, seconds }
 }
 
+// agy reads image files, not images over its input: the screenshots are written to a temporary folder (the base64 is
+// decoded by a small command fed over stdin, since $.fs.write is text only) and removed when the turn ends.
+async function saveImages($: EngineInterface, turnId: string, images: { mediaType: string; data: string }[]): Promise<{ dir: string; paths: string[] } | undefined> {
+  const windows = (await $.env.get('OS')) === 'Windows_NT'
+  const base = windows ? ((await $.env.get('TEMP')) ?? 'C:\\Windows\\Temp') : ((await $.env.get('TMPDIR')) ?? '/tmp')
+  const sep = windows ? '\\' : '/'
+  const dir = `${base.replace(/[\\/]+$/, '')}${sep}agy-mode-${turnId}`
+  const paths: string[] = []
+  try {
+    for (const [i, image] of images.entries()) {
+      const path = `${dir}${sep}image-${i + 1}.${imageExt(image.mediaType)}`
+      const argv = windows
+        ? ['powershell', '-NoProfile', '-Command', '$in = [Console]::In.ReadToEnd() -split "`n", 2; $p = $in[0].Trim(); [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p)) | Out-Null; [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String($in[1].Trim()))']
+        : ['sh', '-c', 'read -r p; mkdir -p "$(dirname "$p")"; base64 -d > "$p"']
+      const r = await $.process.run(argv, { stdin: `${path}\n${image.data}`, timeoutMs: 30_000 })
+      if (r.exitCode) return undefined
+      paths.push(path)
+    }
+    return { dir, paths }
+  } catch {
+    return undefined
+  }
+}
+
+async function removeDir($: EngineInterface, dir: string): Promise<void> {
+  const windows = (await $.env.get('OS')) === 'Windows_NT'
+  try {
+    await $.process.run(windows ? ['powershell', '-NoProfile', '-Command', `Remove-Item -LiteralPath '${dir}' -Recurse -Force`] : ['rm', '-rf', dir], { timeoutMs: 15_000 })
+  } catch {
+    // a temporary folder left behind is harmless
+  }
+}
+
 // The session's state, one object so top-level functions (which may take $) can read and change it.
 type State = {
   mode: Mode
@@ -125,7 +161,7 @@ type State = {
   conversation?: string
   seen: number
   // The typed prompt of the running turn: `before` is how many messages precede it. Used by one agy answer.
-  turn?: { text: string; images: number; before: number; used: boolean }
+  turn?: { text: string; images: { mediaType: string; data: string }[]; before: number; used: boolean }
   last?: { model: string; effort: string }
 }
 
@@ -139,15 +175,18 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   notify($, label(s.mode, pick) ?? '', NOTICE_MS)
   const all = await $.session.messages()
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
+  const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
   const out = yield* runAgy($, e, signal, {
-    prompt: agyPrompt(t.text, history),
+    prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined),
     model: pick.model,
     effort: pick.effort,
     id: pick.id,
     conversation: s.conversation,
-    images: t.images,
+    images: t.images.length,
+    imagesPassed: saved !== undefined,
     fallback: via === 'auto',
   })
+  if (saved) await removeDir($, saved.dir)
   s.conversation = out.conversation ?? s.conversation
   if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
   s.last = { model: pick.model, effort: pick.effort }
@@ -160,7 +199,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     status: out.status,
     seconds: out.seconds,
     ...(rated.note ? { note: rated.note } : {}),
-    ...(t.images ? { images: t.images } : {}),
+    ...(t.images.length ? { images: t.images.length } : {}),
   })
   return out.result
 }
@@ -211,7 +250,7 @@ export const register: Register = on => {
       const messages = await $.session.messages()
       const apiMessages = (await $.session.messages({ as: 'api' })) as { role?: string; content?: unknown }[]
       const lastUser = [...apiMessages].reverse().find(m => m?.role === 'user')
-      const images = Array.isArray(lastUser?.content) ? (lastUser.content as { type?: string }[]).filter(b => b?.type === 'image').length : 0
+      const images = imageBlocks(lastUser?.content)
       // The prompt being submitted is already the last message; agy gets it apart from what it missed.
       const tail = messages[messages.length - 1]
       const before = tail?.role === 'user' && tail.text.trim() === e.text.trim() ? messages.length - 1 : messages.length
