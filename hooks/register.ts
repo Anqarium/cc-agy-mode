@@ -3,6 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, bridgeRequest, claudeCheck, permissionKey, permissionQuestion } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -160,6 +161,96 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
   return { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: done ? 'end_turn' : null, usage: null }, conversation, status, seconds }
 }
 
+// The ACP path: a Node bridge (bridge/acp.mjs) runs `agy acp` for this turn, so agy's permission requests come here
+// and the conversation goes on through session/resume. `sent` says whether the prompt went out: before that a failure
+// (no node, agy would not start, resume refused) may fall back to the stream-json path; after it, never, or agy's
+// edits and commands would happen twice.
+async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string }> {
+  const t0 = await $.clock.now()
+  let answer = ''
+  const say = (text: string): TurnStepChunk => {
+    answer += text
+    return { kind: 'text', index: 0, text }
+  }
+  let conversation = turn.conversation
+  let status = 'no result'
+  let sent = false
+  let error: string | undefined
+  let stderr = ''
+  let buffer = ''
+  let answers: { port: number; token: string } | undefined
+  try {
+    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images }) })
+    for await (const piece of child) {
+      if (piece.stream === 'stderr') {
+        stderr = (stderr + piece.text).slice(-2000)
+        continue
+      }
+      const { lines, rest } = splitLines(buffer + piece.text)
+      buffer = rest
+      for (const text of lines) {
+        let line: { t?: string; [k: string]: unknown }
+        try {
+          line = JSON.parse(text)
+        } catch {
+          continue
+        }
+        if (line.t === 'ready') answers = { port: Number(line.port), token: String(line.token) }
+        else if (line.t === 'session') conversation = String(line.id)
+        else if (line.t === 'sent') {
+          sent = true
+          if (images.length) yield say(`(${images.length} screenshot${images.length > 1 ? 's' : ''} passed to agy)\n\n`)
+        } else if (line.t === 'text') yield say(String(line.text))
+        else if (line.t === 'tool') yield say(`\n› ${String(line.title)}\n`)
+        else if (line.t === 'permission') {
+          const allow = await permit($, line as PermissionLine, allowed)
+          if (!allow) yield say('  ✗ denied\n')
+          if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
+        } else if (line.t === 'done') status = 'ok'
+        else if (line.t === 'error') error = String(line.message)
+      }
+    }
+    if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
+  } catch (err) {
+    status = `could not run: ${String(err).slice(0, 160)}`
+    error = error ?? status
+  }
+  if (signal.aborted) status = 'aborted'
+  const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
+  const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error }
+  if (!sent && status !== 'aborted') return outcome // the caller falls back
+  if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
+  const done = !signal.aborted
+  if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
+}
+
+type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string }
+
+// agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then the
+// user. Nothing is allowed when no one can be asked (a -p run) or the dialog is dismissed.
+async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>): Promise<boolean> {
+  const key = permissionKey(line)
+  if (allowed.has(key)) return true
+  const check = claudeCheck(line)
+  if (check) {
+    try {
+      const verdict = await $.tool.check(check)
+      if (verdict.decision === 'allow') return true
+      if (verdict.decision === 'deny') return false
+    } catch {
+      // no verdict: the user decides
+    }
+  }
+  try {
+    const choice = await $.ui.ask(permissionQuestion(line), { options: [ALLOW, ALLOW_SESSION, DENY], header: 'agy' })
+    if (choice === ALLOW_SESSION) allowed.add(key)
+    return choice === ALLOW || choice === ALLOW_SESSION
+  } catch {
+    return false
+  }
+}
+
 // agy reads image files, not images over its input: the screenshots are written to a temporary folder (the base64 is
 // decoded by a small command fed over stdin, since $.fs.write is text only) and removed when the turn ends.
 async function saveImages($: EngineInterface, turnId: string, images: { mediaType: string; data: string }[]): Promise<{ dir: string; paths: string[] } | undefined> {
@@ -222,6 +313,8 @@ type State = {
   // The typed prompt of the running turn: `before` is how many messages precede it. Used by one agy answer.
   turn?: { text: string; images: { mediaType: string; data: string }[]; before: number; used: boolean }
   last?: { model: string; effort: string; level?: string; score?: number }
+  // What the user allowed "for this session" in agy's permission questions.
+  allowed: Set<string>
 }
 
 // Rating, spawn, log, and what the next turn needs to know.
@@ -234,17 +327,24 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
   const all = await $.session.messages()
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
-  const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
-  const out = yield* runAgy($, e, signal, {
-    prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined, s.conversation ? undefined : rulesText(await readRules($))),
-    model: pick.model,
-    effort: pick.effort,
-    id: pick.id,
-    conversation: s.conversation,
-    images: t.images.length,
-    imagesPassed: saved !== undefined,
-  })
-  if (saved) await removeDir($, saved.dir)
+  const rules = s.conversation ? undefined : rulesText(await readRules($))
+  const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
+  let out: AgyOutcome & { error?: string }
+  let path = 'acp'
+  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed)
+  if (bridged.sent || bridged.status === 'aborted') out = bridged
+  else {
+    // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
+    path = `cli (bridge: ${bridged.error ?? bridged.status})`.slice(0, 160)
+    const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
+    out = yield* runAgy($, e, signal, {
+      ...base,
+      conversation: bridged.conversation ?? s.conversation,
+      prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined, rules),
+      imagesPassed: saved !== undefined,
+    })
+    if (saved) await removeDir($, saved.dir)
+  }
   s.conversation = out.conversation ?? s.conversation
   if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
   s.last = { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }
@@ -256,6 +356,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     via: via === 'auto' ? 'auto (Claude gave no answer)' : 'on',
     status: out.status,
     seconds: out.seconds,
+    path,
     ...(rated.note ? { note: rated.note } : {}),
     ...(t.images.length ? { images: t.images.length } : {}),
   })
@@ -265,7 +366,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
 export const register: Register = on => {
   // The last typed skill's expanded text (skill.prompt comes before turn.start), used once.
   let lastSkill: { skill: string; text: string } | undefined
-  const s: State = { mode: 'off', downUntil: 0, seen: 0 }
+  const s: State = { mode: 'off', downUntil: 0, seen: 0, allowed: new Set() }
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
   // the model's color, after the other modes (the same as auto-model-effort's).

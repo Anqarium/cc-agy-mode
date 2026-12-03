@@ -1,0 +1,42 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
+
+test("updateLine keeps answer text and tool starts, drops the rest", () => {
+  assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
+  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command" }), { t: "tool", title: "echo hi" });
+  assert.equal(updateLine({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x" } }), undefined);
+  assert.equal(updateLine({ sessionUpdate: "tool_call_update", status: "completed" }), undefined);
+  assert.equal(updateLine(undefined), undefined);
+});
+
+test("permissionLine reads agy's command and file fields", () => {
+  const params = { toolCall: { kind: "execute", title: "echo first", rawInput: { CommandLine: "echo first" } }, options: [] };
+  assert.deepEqual(permissionLine(3, params), { t: "permission", id: 3, kind: "execute", title: "echo first", command: "echo first" });
+  const edit = permissionLine(1, { toolCall: { kind: "edit", title: "b.txt", rawInput: { TargetFile: "C:/w/b.txt" } } });
+  assert.equal(edit.path, "C:/w/b.txt");
+});
+
+test("permissionOutcome never allows unless asked to", () => {
+  const options = [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+  assert.deepEqual(permissionOutcome(options, true), { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.deepEqual(permissionOutcome(options, false), { outcome: { outcome: "selected", optionId: "deny" } });
+  assert.deepEqual(permissionOutcome([{ optionId: "always", kind: "allow_always" }], true), { outcome: { outcome: "cancelled" } });
+  assert.deepEqual(permissionOutcome([], false), { outcome: { outcome: "cancelled" } });
+});
+
+test("claudeCheck maps agy's asks to Claude tools", () => {
+  assert.deepEqual(claudeCheck({ kind: "execute", command: "npm test" }), { tool: "Bash", input: { command: "npm test" } });
+  assert.equal(claudeCheck({ kind: "edit", path: "a.txt" }).tool, "Edit");
+  assert.equal(claudeCheck({ kind: "other", title: "mcp tool" }), undefined);
+  assert.notEqual(permissionKey({ kind: "execute", command: "a" }), permissionKey({ kind: "execute", command: "b" }));
+});
+
+test("promptBlocks adds images only when agy takes them; the request is one JSON line", () => {
+  const images = [{ mediaType: "image/png", data: "AAA" }];
+  assert.deepEqual(promptBlocks("hi", images, true), [{ type: "text", text: "hi" }, { type: "image", mimeType: "image/png", data: "AAA" }]);
+  assert.deepEqual(promptBlocks("hi", images, false), [{ type: "text", text: "hi" }]);
+  const line = bridgeRequest({ model: "m", prompt: "a\nb" });
+  assert.equal(line.split("\n").length, 2);
+  assert.deepEqual(JSON.parse(line), { model: "m", prompt: "a\nb", images: [] });
+});

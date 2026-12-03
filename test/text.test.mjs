@@ -12,7 +12,7 @@ test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the 
   const bad = agyCommand("maybe", "auto");
   assert.equal(bad.mode, "auto");
   assert.match(bad.message, /Usage: \/agy/);
-  assert.match(agyCommand("on", "off").message, /permission prompts/);
+  assert.match(agyCommand("on", "off").message, /permission rules/);
   assert.match(agyCommand("auto", "off").message, /15 minutes/);
   assert.doesNotMatch(agyCommand("on", "off").message, /^agy-mode/);
 });
