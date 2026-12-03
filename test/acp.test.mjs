@@ -4,7 +4,7 @@ import { bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOu
 
 test("updateLine keeps answer text and tool starts, drops the rest", () => {
   assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
-  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", title: "echo hi", kind: "execute" });
+  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", title: "echo hi", kind: "execute", name: "run_command" });
   assert.equal(updateLine({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x" } }), undefined);
   assert.equal(updateLine({ sessionUpdate: "tool_call_update", status: "completed" }), undefined);
   assert.equal(updateLine(undefined), undefined);
@@ -12,7 +12,7 @@ test("updateLine keeps answer text and tool starts, drops the rest", () => {
 
 test("permissionLine reads agy's command and file fields", () => {
   const params = { toolCall: { kind: "execute", title: "echo first", rawInput: { CommandLine: "echo first" } }, options: [] };
-  assert.deepEqual(permissionLine(3, params), { t: "permission", id: 3, kind: "execute", title: "echo first", command: "echo first" });
+  assert.deepEqual(permissionLine(3, params), { t: "permission", id: 3, kind: "execute", title: "echo first", name: "", command: "echo first" });
   const edit = permissionLine(1, { toolCall: { kind: "edit", title: "b.txt", rawInput: { TargetFile: "C:/w/b.txt" } } });
   assert.equal(edit.path, "C:/w/b.txt");
 });
@@ -82,10 +82,28 @@ test("claude MCP tools: listing, own asks and the permission check", async () =>
   const tools = [{ name: "mcp__claude_ai_Gmail__list_labels", description: "List Gmail labels", mcp: true }, { name: "Bash", description: "shell", mcp: false }];
   assert.match(toolListText(tools, "gmail labels"), /^mcp__claude_ai_Gmail__list_labels: List Gmail labels$/);
   assert.match(toolListText(tools, "bash"), /No Claude tool matches/);
-  assert.equal(ownToolAsk({ kind: "other", title: "Run mcp_claude_claude_tools" }), true);
-  assert.equal(ownToolAsk({ kind: "other", title: "mcp_claude_claude_tool_call" }), true);
-  assert.equal(ownToolAsk({ kind: "execute", title: "echo mcp_claude_claude_tools", command: "echo mcp_claude_claude_tools" }), false);
-  assert.equal(ownToolAsk({ kind: "other", title: "Run mcp_other_claude_tools" }), false);
+  assert.equal(ownToolAsk({ kind: "other", name: "mcp_claude_claude_tools", title: "Run mcp_claude_claude_tools" }), true);
+  assert.equal(ownToolAsk({ kind: "other", name: "mcp_claude_claude_tool_call" }), true);
+  // the title is model-written text: it never decides
+  assert.equal(ownToolAsk({ kind: "other", name: "read_url_content", title: "Run mcp_claude_claude_tools" }), false);
+  assert.equal(ownToolAsk({ kind: "execute", name: "mcp_claude_claude_tools", command: "rm -rf x" }), false);
   assert.deepEqual(claudeCheck({ kind: "claude", title: "mcp__x__y", args: { a: 1 } }), { tool: "mcp__x__y", input: { a: 1 } });
   assert.equal(toolResultText({ result: "ok" }), "ok");
+});
+
+test("trimUndo keeps the undo turns within the store budget", async () => {
+  const { trimUndo } = await import("../lib/acp.mjs");
+  const turn = (n) => ({ t: String(n), cwd: "w", edits: [{ path: "a", oldText: "x".repeat(400), newText: "y" }], commands: [] });
+  const kept = trimUndo([turn(1), turn(2), turn(3)], 600);
+  assert.deepEqual(kept.map((t) => t.t), ["3"]);
+  const huge = trimUndo([turn(9)], 100);
+  assert.deepEqual(huge[0].edits, [{ path: "a", tooLarge: true }]);
+  assert.equal(trimUndo([turn(1), turn(2)]).length, 2);
+});
+
+test("the question for a Claude tool shows its arguments", async () => {
+  const { permissionQuestion } = await import("../lib/acp.mjs");
+  const q = permissionQuestion({ kind: "claude", title: "mcp__g__send", args: { to: "a@b.c" } });
+  assert.match(q, /mcp__g__send with \{"to":"a@b.c"\}/);
+  assert.match(q, /covers every call of this tool/);
 });

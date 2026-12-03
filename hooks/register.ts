@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -206,7 +206,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
         else if (line.t === 'tool') {
           if (line.kind === 'execute') commands.push(String(line.title))
           // A call of the bridge's own claude tools gets its own line below (`› claude: …`).
-          if (!ownToolAsk({ kind: String(line.kind), title: String(line.title) })) yield say(`\n› ${String(line.title)}\n`)
+          if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) yield say(`\n› ${String(line.title)}\n`)
         } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
           const allow = await permit($, line as PermissionLine, allowed, claudeMode)
@@ -238,7 +238,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
 }
 
-type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string; args?: Record<string, unknown> }
+type PermissionLine = { id: number; kind: string; title: string; name?: string; command?: string; path?: string; args?: Record<string, unknown> }
 
 // agy called a tool of the bridge's `claude` MCP server: claude_tools lists Claude Code's MCP tools, claude_tool_call
 // runs one after the same permission path as agy's own asks (kind "claude").
@@ -260,21 +260,29 @@ async function claudeTool($: EngineInterface, line: { id: number; tool: string; 
   }
 }
 type EditLine = { path: string; oldText?: string; newText?: string; tooLarge?: boolean }
-type UndoTurn = { t: string; edits: EditLine[]; commands: string[]; untracked?: boolean }
+// cwd: the session's folder; /agy undo takes back only turns made in the folder it runs in.
+type UndoTurn = { t: string; cwd?: string; edits: EditLine[]; commands: string[]; untracked?: boolean }
 const UNDO_KEY = 'undo'
 const UNDO_MAX = 10
 
+// Never throws: a failed write only costs /agy undo this turn, and the finished turn's bookkeeping goes on.
 async function pushUndo($: EngineInterface, turn: UndoTurn) {
-  const old = ((await $.store.get(UNDO_KEY)) as UndoTurn[] | undefined) ?? []
-  await $.store.set(UNDO_KEY, [...old, turn].slice(-UNDO_MAX))
+  try {
+    const old = ((await $.store.get(UNDO_KEY)) as UndoTurn[] | undefined) ?? []
+    await $.store.set(UNDO_KEY, trimUndo([...old, turn].slice(-UNDO_MAX)))
+  } catch (error) {
+    $.ui.log(`agy-mode: this turn's changes were not kept for /agy undo: ${String(error).slice(0, 120)}`, { to: 'debug' })
+  }
 }
 
 // /agy undo: takes back the file changes of agy's last turn not yet undone, newest first, each only while the file
 // still holds what agy wrote. Commands agy ran are listed, not undone.
 async function undoLast($: EngineInterface): Promise<string> {
   const turns = ((await $.store.get(UNDO_KEY)) as UndoTurn[] | undefined) ?? []
-  const turn = turns.pop()
-  if (!turn) return undoSummary(undefined, [])
+  const cwd = await $.session.cwd()
+  const at = turns.map(t => t.cwd === cwd).lastIndexOf(true)
+  if (at < 0) return undoSummary(undefined, [])
+  const [turn] = turns.splice(at, 1)
   await $.store.set(UNDO_KEY, turns)
   const results: { path: string; action: string; why?: string }[] = []
   for (const edit of [...turn.edits].reverse()) {
@@ -431,7 +439,8 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
   if (bridged.sent || path !== 'acp') {
     const at = new Date(await $.clock.now()).toISOString()
-    await pushUndo($, path === 'acp' ? { t: at, edits: out.edits ?? [], commands: out.commands ?? [] } : { t: at, edits: [], commands: [], untracked: true })
+    const cwd = await $.session.cwd()
+    await pushUndo($, path === 'acp' ? { t: at, cwd, edits: out.edits ?? [], commands: out.commands ?? [] } : { t: at, cwd, edits: [], commands: [], untracked: true })
   }
   s.conversation = out.conversation ?? s.conversation
   if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
