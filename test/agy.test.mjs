@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGY_DEFAULT, RETRY_CLAUDE_MS, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
   assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
@@ -75,4 +75,18 @@ test("routeFor / isActive: on always agy, off always Claude, auto Claude until i
   assert.equal(isActive("on", 0), true);
   assert.equal(isActive("auto", 100), false);
   assert.equal(isActive("auto", 100, 200), true);
+});
+
+test("claudeDownUntil: a full window's reset (plus margin) governs; otherwise the fixed wait", () => {
+  const now = Date.parse("2026-12-03T12:00:00Z");
+  const at = (h) => new Date(now + h * 3600_000).toISOString();
+  const five = claudeDownUntil([{ kind: "five_hour", percentUsed: 100, resetsAt: at(2) }, { kind: "seven_day", percentUsed: 40, resetsAt: at(90) }], now);
+  assert.deepEqual(five, { until: now + 2 * 3600_000 + RESET_MARGIN_MS, kind: "five_hour", exact: true });
+  const both = claudeDownUntil([{ kind: "five_hour", percentUsed: 100, resetsAt: at(2) }, { kind: "seven_day", percentUsed: 99, resetsAt: at(50) }], now);
+  assert.equal(both.kind, "seven_day");
+  const fixed = { until: now + RETRY_CLAUDE_MS, kind: undefined, exact: false };
+  assert.deepEqual(claudeDownUntil([{ kind: "five_hour", percentUsed: 60, resetsAt: at(2) }], now), fixed);
+  assert.deepEqual(claudeDownUntil([{ kind: "five_hour", percentUsed: 100 }], now), fixed);
+  assert.deepEqual(claudeDownUntil([{ kind: "five_hour", percentUsed: 100, resetsAt: at(-1) }], now), fixed);
+  assert.deepEqual(claudeDownUntil(undefined, now), fixed);
 });

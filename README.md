@@ -23,7 +23,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 | Command | What happens |
 |---|---|
 | `/agy on` | Every typed prompt is answered by Gemini through agy. No Claude request is made. |
-| `/agy auto` | Claude answers as usual. When a Claude request gives no answer (for example the usage limit), that prompt is answered by Gemini, and the next prompts too for 15 minutes before Claude is tried again. |
+| `/agy auto` | Claude answers as usual. When a Claude request gives no answer (for example the usage limit), that prompt is answered by Gemini, and the next prompts too until the full limit window (5-hour or weekly) resets, as Claude Code reports it, plus a minute; without that reading, for 15 minutes. The notice names the window and the time Claude is tried again. |
 | `/agy off` | Claude answers again and sees agy's answers in the conversation. |
 | `/agy` | Toggles between on and off. |
 | `/agy log` | The last agy answers: model, rating, why agy answered, status, seconds. |

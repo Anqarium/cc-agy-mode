@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice } from "../lib/text.mjs";
+import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice, takeoverNotice, untilText } from "../lib/text.mjs";
 
 test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the log, unknown keeps the mode", () => {
   assert.equal(agyCommand("", "off").mode, "on");
@@ -36,4 +36,15 @@ test("logSummary: counts, the failed ones, the local clock", () => {
   assert.match(log, /2 agy answers · 1 not ok/);
   assert.match(log, /gemini-4-neon-medium {2}moderate \(30\) · on · 12s/);
   assert.match(log, /unrated · auto \(Claude gave no answer\) · error: quota \(unparseable: x\)/);
+});
+
+test("takeoverNotice: names the window and the return time when known", () => {
+  const now = new Date(2026, 11, 3, 12, 0).getTime();
+  const same = new Date(2026, 11, 3, 14, 1).getTime();
+  const later = new Date(2026, 11, 9, 19, 0).getTime();
+  assert.equal(untilText(same, now), "14:01");
+  assert.equal(untilText(later, now), "12-09 19:00");
+  assert.match(takeoverNotice({ exact: true, kind: "five_hour", until: same }, now), /5-hour limit is full · Gemini until 14:01/);
+  assert.match(takeoverNotice({ exact: true, kind: "seven_day", until: later }, now), /weekly limit is full · Gemini until 12-09 19:00/);
+  assert.match(takeoverNotice({ exact: false, until: same }, now), /Claude gave no answer · Gemini for a while/);
 });

@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { RETRY_CLAUDE_MS, TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, claudeDownUntil, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -241,11 +241,20 @@ export const register: Register = on => {
       return result
     }
     // Claude gave no answer: Gemini takes this prompt, and the next ones for a while.
-    s.downUntil = (await $.clock.now()) + RETRY_CLAUDE_MS
+    // Until when: the full rate-limit window's reset (Claude Code knows it), else a fixed wait.
+    const at = await $.clock.now()
+    let windows: { kind: string; percentUsed: number; resetsAt?: string }[] = []
+    try {
+      windows = (await $.session.usage()).rateLimits
+    } catch {
+      // no reading (not a subscription): the fixed wait applies
+    }
+    const down = claudeDownUntil(windows, at)
+    s.downUntil = down.until
     publishActive($, true)
     downTimer?.cancel()
-    downTimer = $.clock.after(RETRY_CLAUDE_MS, () => publishActive($, s.mode === 'on'))
-    notify($, takeoverNotice, 8000)
+    downTimer = $.clock.after(Math.max(1000, down.until - at), () => publishActive($, s.mode === 'on'))
+    notify($, takeoverNotice(down, at), 10_000)
     return yield* answerWithAgy($, e, next.signal, s, 'auto')
   })
 }
