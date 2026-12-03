@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -341,19 +341,40 @@ async function deleteFile($: EngineInterface, path: string) {
 // (for the auto-mode classifier), whether a dialog was dismissed, and the lines to show for decisions made.
 type Gate = { allowed: Set<string>; claudeMode?: string; request: string; earlier: string; dismissed: boolean; notes: string[] }
 
-// Auto mode's classifier: Claude's small model while Claude answers, else Gemini Hydrogen through agy. Undefined when
-// neither gives a verdict (the user is asked then).
-async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict: 'allow' | 'block'; by: string } | undefined> {
+// Claude Code's own auto mode rules, read once a session with `claude auto-mode config` (a plugin cannot call Claude's
+// classifier: a plugin's $.tool.call runs without it, measured 2026-12-04). Undefined when they cannot be read; the
+// classifier then judges by agy-mode's short criteria.
+let autoRules: Promise<string | undefined> | undefined
+
+async function readAutoRules($: EngineInterface): Promise<string | undefined> {
   try {
-    const verdict = parseVerdict(await $.model.classify(autoPrompt(text), AUTO_LABELS))
-    if (verdict) return { verdict: verdict as 'allow' | 'block', by: 'Haiku' }
+    const r = await $.process.run(['claude', 'auto-mode', 'config'], { timeoutMs: 30_000 })
+    const rules = r.exitCode ? undefined : autoRulesText(r.stdout)
+    if (!rules) $.ui.log(`agy-mode: Claude's auto mode rules were not read (exit ${r.exitCode}); the short criteria judge`, { to: 'debug' })
+    return rules
+  } catch (error) {
+    $.ui.log(`agy-mode: Claude's auto mode rules were not read: ${String(error).slice(0, 120)}`, { to: 'debug' })
+    return undefined
+  }
+}
+
+// Auto mode's classifier: Claude's small model while Claude answers, else Gemini Hydrogen through agy, both with Claude
+// Code's auto mode rules. Undefined when neither gives a verdict (the user is asked then).
+async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict: 'allow' | 'block'; by: string } | undefined> {
+  autoRules ??= readAutoRules($)
+  const rules = await autoRules
+  const prompt = autoPrompt(text, rules)
+  const suffix = rules ? '' : ', short criteria'
+  try {
+    const verdict = parseVerdict(await $.model.classify(prompt, AUTO_LABELS))
+    if (verdict) return { verdict: verdict as 'allow' | 'block', by: `Haiku${suffix}` }
   } catch {
     // Claude gave no answer (the limit, for one): Gemini judges
   }
   try {
-    const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(autoPrompt(text)), timeoutMs: RATING_MS })
+    const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(prompt), timeoutMs: RATING_MS })
     const verdict = parseVerdict(streamText(r.stdout))
-    if (verdict) return { verdict: verdict as 'allow' | 'block', by: 'Hydrogen' }
+    if (verdict) return { verdict: verdict as 'allow' | 'block', by: `Hydrogen${suffix}` }
   } catch {
     // no verdict
   }
@@ -596,6 +617,7 @@ export const register: Register = on => {
       argumentHint: '[on|off|auto|undo|log|usage]',
     })
     publishActive($, false)
+    autoRules = undefined // read again this session: the user may have changed them
     return next(e)
   })
 

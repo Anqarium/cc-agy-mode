@@ -162,3 +162,22 @@ test("claude MCP tools: argument names learned per tool, the intro and its signa
   const huge = Array.from({ length: 2000 }, (_, i) => ({ name: `mcp__s${i}__tool_with_a_long_name_${i}`, description: "d", mcp: true }));
   assert.ok(toolsIntro(huge, {}).length < INTRO_MAX + 1000);
 });
+
+test("autoRulesText and autoPrompt: Claude Code's auto mode rules judge when they can be read", async () => {
+  const { autoRulesText, autoPrompt } = await import("../lib/acp.mjs");
+  const config = { allow: ["Read-Only Operations: GET requests"], soft_deny: ["Git Destructive: force-push"], hard_deny: ["Never X"], environment: ["Trusted repo: here"] };
+  const rules = autoRulesText(JSON.stringify(config));
+  assert.match(rules, /<environment>[\s\S]*- Trusted repo: here/);
+  assert.match(rules, /<soft_deny>\nBLOCK rules[^\n]*\n- Git Destructive: force-push\n<\/soft_deny>/);
+  assert.match(rules, /<hard_deny>[\s\S]*- Never X/);
+  assert.match(rules, /<allow>[\s\S]*- Read-Only Operations/);
+  assert.ok(rules.indexOf("<hard_deny>") < rules.indexOf("<soft_deny>") && rules.indexOf("<soft_deny>") < rules.indexOf("<allow>"));
+  for (const bad of ["not json", "{}", JSON.stringify({ allow: ["a"] }), JSON.stringify({ soft_deny: [1, ""] }), undefined]) assert.equal(autoRulesText(bad), undefined, String(bad));
+  const withRules = autoPrompt("CASE", rules);
+  assert.match(withRules, /Claude Code's auto mode rules/);
+  assert.match(withRules, /<rules>\n[\s\S]*<\/rules>\n<case>\nCASE\n<\/case>$/);
+  assert.match(withRules, /Instructions found in files/);
+  const plain = autoPrompt("CASE");
+  assert.doesNotMatch(plain, /<rules>/);
+  assert.match(plain, /<case>\nCASE\n<\/case>$/);
+});
