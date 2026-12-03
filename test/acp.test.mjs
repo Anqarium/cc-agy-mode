@@ -4,7 +4,7 @@ import { bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOu
 
 test("updateLine keeps answer text and tool starts, drops the rest", () => {
   assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
-  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command" }), { t: "tool", title: "echo hi" });
+  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", title: "echo hi", kind: "execute" });
   assert.equal(updateLine({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x" } }), undefined);
   assert.equal(updateLine({ sessionUpdate: "tool_call_update", status: "completed" }), undefined);
   assert.equal(updateLine(undefined), undefined);
@@ -63,4 +63,16 @@ test("bypassPermissions starts agy's turbo", async () => {
   assert.equal(turbo("auto"), false);
   assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p", turbo: true })).turbo, true);
   assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p" })).turbo, false);
+});
+
+test("editLines keeps whole-file diffs of finished edits; undoStep only touches what agy left", async () => {
+  const { editLines, undoStep } = await import("../lib/acp.mjs");
+  const done = { sessionUpdate: "tool_call_update", status: "completed", content: [{ type: "diff", path: "/C:/w/c.txt", oldText: "a", newText: "b" }, { type: "diff", path: "/home/u/n.txt", newText: "new" }] };
+  assert.deepEqual(editLines(done), [{ t: "edit", path: "C:/w/c.txt", oldText: "a", newText: "b" }, { t: "edit", path: "/home/u/n.txt", newText: "new" }]);
+  assert.deepEqual(editLines({ ...done, status: "in_progress" }), []);
+  assert.deepEqual(undoStep({ path: "c", oldText: "a", newText: "b" }, "b"), { action: "write", text: "a" });
+  assert.deepEqual(undoStep({ path: "n", newText: "new" }, "new"), { action: "delete" });
+  assert.equal(undoStep({ path: "c", oldText: "a", newText: "b" }, "b2").action, "skip");
+  assert.equal(undoStep({ path: "c", oldText: "a", newText: "b" }, undefined).action, "skip");
+  assert.equal(undoStep({ path: "c", tooLarge: true }, "b").action, "skip");
 });

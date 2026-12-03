@@ -3,8 +3,8 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, turbo, unasked } from '../lib/acp.mjs'
-import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -165,7 +165,9 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
 // and the conversation goes on through session/resume. `sent` says whether the prompt went out: before that a failure
 // (no node, agy would not start, resume refused) may fall back to the stream-json path; after it, never, or agy's
 // edits and commands would happen twice.
-async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string }> {
+async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string; edits: EditLine[]; commands: string[] }> {
+  const edits: EditLine[] = []
+  const commands: string[] = []
   const t0 = await $.clock.now()
   let answer = ''
   const say = (text: string): TurnStepChunk => {
@@ -201,7 +203,10 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           sent = true
           if (images.length) yield say(`(${images.length} screenshot${images.length > 1 ? 's' : ''} passed to agy)\n\n`)
         } else if (line.t === 'text') yield say(String(line.text))
-        else if (line.t === 'tool') yield say(`\n› ${String(line.title)}\n`)
+        else if (line.t === 'tool') {
+          if (line.kind === 'execute') commands.push(String(line.title))
+          yield say(`\n› ${String(line.title)}\n`)
+        } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
           const allow = await permit($, line as PermissionLine, allowed, claudeMode)
           if (!allow) yield say('  ✗ denied\n')
@@ -217,7 +222,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   }
   if (signal.aborted) status = 'aborted'
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
-  const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error }
+  const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
   if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
   const done = !signal.aborted
@@ -226,6 +231,50 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
 }
 
 type PermissionLine = { id: number; kind: string; title: string; command?: string; path?: string }
+type EditLine = { path: string; oldText?: string; newText?: string; tooLarge?: boolean }
+type UndoTurn = { t: string; edits: EditLine[]; commands: string[]; untracked?: boolean }
+const UNDO_KEY = 'undo'
+const UNDO_MAX = 10
+
+async function pushUndo($: EngineInterface, turn: UndoTurn) {
+  const old = ((await $.store.get(UNDO_KEY)) as UndoTurn[] | undefined) ?? []
+  await $.store.set(UNDO_KEY, [...old, turn].slice(-UNDO_MAX))
+}
+
+// /agy undo: takes back the file changes of agy's last turn not yet undone, newest first, each only while the file
+// still holds what agy wrote. Commands agy ran are listed, not undone.
+async function undoLast($: EngineInterface): Promise<string> {
+  const turns = ((await $.store.get(UNDO_KEY)) as UndoTurn[] | undefined) ?? []
+  const turn = turns.pop()
+  if (!turn) return undoSummary(undefined, [])
+  await $.store.set(UNDO_KEY, turns)
+  const results: { path: string; action: string; why?: string }[] = []
+  for (const edit of [...turn.edits].reverse()) {
+    let current: string | undefined
+    try {
+      current = (await $.fs.exists(edit.path)) ? await $.fs.read(edit.path) : undefined
+    } catch {
+      current = undefined
+    }
+    const step = undoStep(edit, current)
+    try {
+      if (step.action === 'write') await $.fs.write(edit.path, step.text)
+      else if (step.action === 'delete') await deleteFile($, edit.path)
+      results.push({ path: edit.path, action: step.action, ...(step.why ? { why: step.why } : {}) })
+    } catch (error) {
+      results.push({ path: edit.path, action: 'skip', why: `failed: ${String(error).slice(0, 80)}` })
+    }
+  }
+  return undoSummary(turn, results)
+}
+
+// $.fs has no delete: a short command removes the file, its path on stdin (never in the command text).
+async function deleteFile($: EngineInterface, path: string) {
+  const windows = (await $.env.get('OS')) === 'Windows_NT'
+  const argv = windows ? ['powershell', '-NoProfile', '-Command', 'Remove-Item -LiteralPath ([Console]::In.ReadToEnd().Trim()) -Force'] : ['sh', '-c', 'read -r p; rm -f -- "$p"']
+  const r = await $.process.run(argv, { stdin: path, timeoutMs: 15_000 })
+  if (r.exitCode) throw new Error(r.stderr.trim().slice(0, 80) || `exit ${r.exitCode}`)
+}
 
 // agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then its
 // permission mode (bypass allows, dontAsk and plan deny), then the user. Nothing is allowed when no one can be asked
@@ -334,7 +383,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
   const rules = s.conversation ? undefined : rulesText(await readRules($))
   const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
-  let out: AgyOutcome & { error?: string }
+  let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
   let path = 'acp'
   const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode)
   if (bridged.sent || bridged.status === 'aborted') out = bridged
@@ -349,6 +398,11 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
       imagesPassed: saved !== undefined,
     })
     if (saved) await removeDir($, saved.dir)
+  }
+  // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
+  if (bridged.sent || path !== 'acp') {
+    const at = new Date(await $.clock.now()).toISOString()
+    await pushUndo($, path === 'acp' ? { t: at, edits: out.edits ?? [], commands: out.commands ?? [] } : { t: at, edits: [], commands: [], untracked: true })
   }
   s.conversation = out.conversation ?? s.conversation
   if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
@@ -402,8 +456,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'agy',
-      description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, log, usage)',
-      argumentHint: '[on|off|auto|log|usage]',
+      description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, undo, log, usage)',
+      argumentHint: '[on|off|auto|undo|log|usage]',
     })
     publishActive($, false)
     return next(e)
@@ -411,6 +465,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'agy' }, async ($, e) => {
     const result = agyCommand(e.args, s.mode)
+    if (result.undo) return { text: await undoLast($) }
     if (result.log) return { text: logSummary((await $.store.get(LOG_KEY)) as Parameters<typeof logSummary>[0]) }
     if (result.usage) {
       try {

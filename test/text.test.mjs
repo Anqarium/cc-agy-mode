@@ -65,3 +65,16 @@ test("usageSummary: reads agy usage json, skips never-used groups, survives bad 
   assert.match(usageSummary("not json"), /could not be read/);
   assert.match(agyCommand("usage", "auto").usage ? "ok" : "no", /ok/);
 });
+
+test("undo: the command and its reply", async () => {
+  const { undoSummary } = await import("../lib/text.mjs");
+  assert.equal(agyCommand("undo", "on").undo, true);
+  assert.match(undoSummary(undefined, []), /Nothing to undo/);
+  const turn = { t: "2026-12-03T20:00:00Z", edits: [{}, {}], commands: ["git commit"] };
+  const text = undoSummary(turn, [{ path: "C:/w/new.txt", action: "delete" }, { path: "C:/w/c.txt", action: "skip", why: "changed since" }]);
+  assert.match(text, /Undid 1 of 2 file changes/);
+  assert.match(text, /removed \(agy created it\)  new\.txt/);
+  assert.match(text, /kept \(changed since\)  c\.txt/);
+  assert.match(text, /not undone: git commit/);
+  assert.match(undoSummary({ ...turn, untracked: true }, []), /not recorded/);
+});
