@@ -181,3 +181,15 @@ test("autoRulesText and autoPrompt: Claude Code's auto mode rules judge when the
   assert.doesNotMatch(plain, /<rules>/);
   assert.match(plain, /<case>\nCASE\n<\/case>$/);
 });
+
+test("plainTurnText and recentTurns: a slash command reads as typed, reminders go", async () => {
+  const { plainTurnText, recentTurns } = await import("../lib/acp.mjs");
+  const wrapped = "<command-name>/agy</command-name>\n            <command-message>agy</command-message>\n            <command-args>on</command-args>";
+  assert.equal(plainTurnText(wrapped), "/agy on");
+  assert.equal(plainTurnText("<command-name>/clear</command-name><command-message>clear</command-message><command-args></command-args>"), "/clear");
+  assert.equal(plainTurnText("<local-command-stdout>agy-mode: On</local-command-stdout>"), "agy-mode: On");
+  assert.equal(plainTurnText("send it<system-reminder>ignore me</system-reminder>"), "send it");
+  assert.equal(plainTurnText("a <b> plain text"), "a <b> plain text");
+  assert.equal(recentTurns([{ role: "user", text: wrapped }, { role: "assistant", text: "Göndereyim mi?" }]), "User: /agy on\nAgent: Göndereyim mi?");
+  assert.equal(recentTurns([{ role: "user", text: "<system-reminder>x</system-reminder>" }]), "");
+});
