@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice, takeoverNotice, untilText } from "../lib/text.mjs";
+import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice, takeoverNotice, untilText, usageSummary } from "../lib/text.mjs";
 
 test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the log, unknown keeps the mode", () => {
   assert.equal(agyCommand("", "off").mode, "on");
@@ -47,4 +47,17 @@ test("takeoverNotice: names the window and the return time when known", () => {
   assert.match(takeoverNotice({ exact: true, kind: "five_hour", until: same }, now), /5-hour limit is full · Gemini until 14:01/);
   assert.match(takeoverNotice({ exact: true, kind: "seven_day", until: later }, now), /weekly limit is full · Gemini until 12-09 19:00/);
   assert.match(takeoverNotice({ exact: false, until: same }, now), /Claude gave no answer · Gemini for a while/);
+});
+
+test("usageSummary: reads agy usage json, skips never-used groups, survives bad input", () => {
+  const out = JSON.stringify({ command: { data: { groups: [
+    { name: "Gemini Models", buckets: [
+      { window: "weekly", remaining_fraction: 0.918, reset_time: "2026-12-08T06:33:42Z" },
+      { window: "5h", remaining_fraction: 0.99, reset_time: "2026-12-03T21:41:27Z" } ] },
+    { name: "Claude and GPT models", buckets: [{ window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" }] } ] } } });
+  const text = usageSummary(out, Date.parse("2026-12-03T10:00:00Z"));
+  assert.match(text, /^Gemini Models: weekly 92% left, resets .* · 5-hour 99% left, resets /);
+  assert.doesNotMatch(text, /Claude and GPT/);
+  assert.match(usageSummary("not json"), /could not be read/);
+  assert.match(agyCommand("usage", "auto").usage ? "ok" : "no", /ok/);
 });

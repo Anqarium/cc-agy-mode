@@ -26,6 +26,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 | `/agy auto` | Claude answers as usual. When a Claude request gives no answer (for example the usage limit), that prompt is answered by Gemini, and the next prompts too until the full limit window (5-hour or weekly) resets, as Claude Code reports it, plus a minute; without that reading, for 15 minutes. The notice names the window and the time Claude is tried again. |
 | `/agy off` | Claude answers again and sees agy's answers in the conversation. |
 | `/agy` | Toggles between on and off. |
+| `/agy usage` | Your Antigravity quota (`agy usage`): the Gemini weekly and 5-hour limits left, and when they reset. |
 | `/agy log` | The last agy answers: model, rating, why agy answered, status, seconds. |
 
 **Which Gemini model:** Hydrogen rates the prompt (0-100, one small agy call with the same rubric auto-model-effort gives Haiku), and the rating picks the model, following Google's [model guide](https://aistudio.google.com/docs/choosing-a-model): trivial → Hydrogen medium, simple → Hydrogen high, moderate → Neon medium, complex → Neon high, expert → Carbon high (Hydrogen is the fast, cheap one for everyday coding; Neon the middle one for multi-file work and debugging; Carbon the deepest and slowest, for the hardest problems). If the rating fails, Neon medium is used.

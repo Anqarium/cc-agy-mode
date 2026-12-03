@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, claudeDownUntil, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice } from '../lib/text.mjs'
+import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -177,8 +177,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'agy',
-      description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, log)',
-      argumentHint: '[on|off|auto|log]',
+      description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, log, usage)',
+      argumentHint: '[on|off|auto|log|usage]',
     })
     publishActive($, false)
     return next(e)
@@ -187,6 +187,14 @@ export const register: Register = on => {
   on('command.run', { command: 'agy' }, async ($, e) => {
     const result = agyCommand(e.args, s.mode)
     if (result.log) return { text: logSummary((await $.store.get(LOG_KEY)) as Parameters<typeof logSummary>[0]) }
+    if (result.usage) {
+      try {
+        const r = await $.process.run(['agy', 'usage', '--json'], { timeoutMs: 20_000 })
+        return { text: usageSummary(r.stdout, await $.clock.now()) }
+      } catch (error) {
+        return { text: `agy usage failed: ${String(error).slice(0, 80)}` }
+      }
+    }
     s.mode = result.mode as Mode
     s.downUntil = 0
     downTimer?.cancel()
