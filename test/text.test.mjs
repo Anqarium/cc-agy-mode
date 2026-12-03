@@ -24,7 +24,8 @@ test("label, notice, header and names", () => {
   assert.equal(label("auto", { model: "gemini-4-carbon", effort: "high" }), "💎 Carbon · high");
   assert.equal(labelDetail("auto", { model: "gemini-4-carbon", effort: "high", level: "expert", score: 80 }), "💎 Carbon · high · expert 80 · agy auto");
   assert.equal(labelDetail("on", { model: "gemini-4-hydrogen", effort: "medium" }), "💧 Hydrogen · medium · agy on");
-  assert.deepEqual(labelStyle("on", { model: "gemini-4-neon" }), { icon: "🔆", color: "ide" });
+  assert.deepEqual(labelStyle("on", { model: "gemini-4-neon" }), { icon: "🔆", color: "claude", bold: true });
+  assert.equal(modelStyle("gemini-4-hydrogen").bold, undefined);
   assert.deepEqual(labelStyle("off", { model: "gemini-4-neon" }), {});
   assert.equal(modelStyle("gemini-4-carbon").bold, true);
   assert.match(modeNotice("auto"), /Gemini takes over/);
