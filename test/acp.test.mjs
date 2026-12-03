@@ -109,7 +109,7 @@ test("the question for a Claude tool shows its arguments", async () => {
 });
 
 test("auto mode: the classifier case and its verdicts", async () => {
-  const { AUTO_ALLOW, AUTO_BLOCK, autoCase, autoPrompt, labelVerdict, parseVerdict } = await import("../lib/acp.mjs");
+  const { AUTO_LABELS, autoCase, autoPrompt, parseVerdict, recentTurns } = await import("../lib/acp.mjs");
   const tool = autoCase("takvimimdeki etkinlikleri listele", { kind: "claude", title: "mcp__cal__list_events", args: { max: 5 } }, "Lists calendar events");
   assert.match(tool, /takvimimdeki etkinlikleri listele/);
   assert.match(tool, /mcp__cal__list_events .*Lists calendar events.*"max":5/);
@@ -117,7 +117,9 @@ test("auto mode: the classifier case and its verdicts", async () => {
   assert.match(autoCase("fix it", { kind: "edit", title: "Edit", path: "/C:/a.txt" }), /edit: Edit on \/C:\/a\.txt/);
   assert.match(autoPrompt("X"), /<case>\nX\n<\/case>/);
   for (const [reply, want] of [["ALLOW", "allow"], ["block.", "block"], ["**Allow**", "allow"], [" BLOCK \n", "block"], ["I think ALLOW", undefined], ["", undefined], [undefined, undefined]]) assert.equal(parseVerdict(reply), want, String(reply));
-  assert.equal(labelVerdict(AUTO_ALLOW), "allow");
-  assert.equal(labelVerdict(AUTO_BLOCK), "block");
-  assert.equal(labelVerdict(undefined), undefined);
+  for (const label of AUTO_LABELS) assert.ok(parseVerdict(label), label);
+  const earlier = recentTurns([{ role: "user", text: "a" }, { role: "assistant", text: "" }, { role: "user", text: "taslağı yaz" }, { role: "assistant", text: "Göndereyim mi?" }], 2);
+  assert.equal(earlier, "User: taslağı yaz\nAgent: Göndereyim mi?");
+  assert.match(autoCase("evet, gönder", { kind: "claude", title: "t", args: {} }, "d", earlier), /^Earlier in the conversation \(context only\):\nUser: taslağı yaz\nAgent: Göndereyim mi\?\nThe user's request/);
+  assert.doesNotMatch(autoCase("x", { kind: "claude", title: "t" }, "d"), /Earlier/);
 });
