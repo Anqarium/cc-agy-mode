@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, readLikeTool, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_ALLOW, AUTO_BLOCK, autoCase, autoPrompt, labelVerdict, parseVerdict, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -165,7 +165,7 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
 // and the conversation goes on through session/resume. `sent` says whether the prompt went out: before that a failure
 // (no node, agy would not start, resume refused) may fall back to the stream-json path; after it, never, or agy's
 // edits and commands would happen twice.
-async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string; edits: EditLine[]; commands: string[] }> {
+async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined, request: string): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string; edits: EditLine[]; commands: string[] }> {
   const edits: EditLine[] = []
   const commands: string[] = []
   const t0 = await $.clock.now()
@@ -182,7 +182,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let buffer = ''
   let answers: { port: number; token: string } | undefined
   // Set when the user dismisses a permission dialog (Esc): the turn stops there, the bridge and agy with it.
-  const dismissed = { value: false }
+  const gate: Gate = { allowed, claudeMode, request, dismissed: false, notes: [] }
   try {
     const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode), turbo: turbo(claudeMode) }) })
     pieces: for await (const piece of child) {
@@ -211,23 +211,29 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) yield say(`\n› ${String(line.title)}\n`)
         } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
-          const allow = await permit($, line as PermissionLine, allowed, claudeMode, dismissed)
-          if (!allow) yield say('  ✗ denied\n')
+          const notes = gate.notes.length
+          const allow = await permit($, line as PermissionLine, gate)
+          const said = gate.notes.slice(notes)
+          for (const note of said) yield say(`${note}\n`)
+          if (!allow && !said.length) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
         } else if (line.t === 'mcp') {
           const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
           const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
           yield say(`\n› ${what}\n`)
-          const result = await claudeTool($, call, allowed, claudeMode, dismissed)
-          if ((result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) yield say('  ✗ denied\n')
+          const notes = gate.notes.length
+          const result = await claudeTool($, call, gate)
+          const said = gate.notes.slice(notes)
+          for (const note of said) yield say(`${note}\n`)
+          if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
         } else if (line.t === 'done') status = 'ok'
         else if (line.t === 'error') error = String(line.message)
         // Leaving the loop kills the bridge; agy exits when its input closes.
-        if (dismissed.value) break pieces
+        if (gate.dismissed) break pieces
       }
     }
-    if (dismissed.value) status = 'stopped'
+    if (gate.dismissed) status = 'stopped'
     else if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
   } catch (err) {
     status = `could not run: ${String(err).slice(0, 160)}`
@@ -248,15 +254,20 @@ type PermissionLine = { id: number; kind: string; title: string; name?: string; 
 
 // agy called a tool of the bridge's `claude` MCP server: claude_tools lists Claude Code's MCP tools, claude_tool_call
 // runs one after the same permission path as agy's own asks (kind "claude").
-async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, allowed: Set<string>, claudeMode: string | undefined, dismissed: { value: boolean }): Promise<unknown> {
+async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, gate: Gate): Promise<unknown> {
   const tools = await $.tool.list()
   if (line.tool === 'claude_tools') return mcpText(toolListText(tools, line.args?.query))
   if (line.tool !== 'claude_tool_call') return mcpText(`No tool named ${line.tool}.`, true)
   const name = String(line.args?.name ?? '')
   const given = line.args?.arguments
   const args = given && typeof given === 'object' && !Array.isArray(given) ? (given as Record<string, unknown>) : {}
-  if (!tools.some(t => t.mcp && t.name === name)) return mcpText(`No Claude MCP tool is named "${name}". Find it with claude_tools.`, true)
-  if (!(await permit($, { id: line.id, kind: 'claude', title: name, args }, allowed, claudeMode, dismissed))) return mcpText('The user did not allow this call.', true)
+  const tool = tools.find(t => t.mcp && t.name === name)
+  if (!tool) return mcpText(`No Claude MCP tool is named "${name}". Find it with claude_tools.`, true)
+  const notes = gate.notes.length
+  if (!(await permit($, { id: line.id, kind: 'claude', title: name, args }, gate, tool.description))) {
+    const blocked = gate.notes.slice(notes).some(n => n.includes('blocked by auto mode'))
+    return mcpText(blocked ? 'Auto mode blocked this call: it goes beyond what the user asked for. Do not try to get around it; tell the user what you wanted to do.' : 'The user did not allow this call.', true)
+  }
   try {
     // Another server's tool: its argument type is not known here.
     const result: unknown = await $.tool.call({ ...args, tool: name } as never)
@@ -318,11 +329,35 @@ async function deleteFile($: EngineInterface, path: string) {
   if (r.exitCode) throw new Error(r.stderr.trim().slice(0, 80) || `exit ${r.exitCode}`)
 }
 
+// What one agy turn's permission answers share: "allow for this session" answers, Claude Code's mode, the typed request
+// (for the auto-mode classifier), whether a dialog was dismissed, and the lines to show for decisions made.
+type Gate = { allowed: Set<string>; claudeMode?: string; request: string; dismissed: boolean; notes: string[] }
+
+// Auto mode's classifier: Claude's small model while Claude answers, else Gemini Hydrogen through agy. Undefined when
+// neither gives a verdict (the user is asked then).
+async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict: 'allow' | 'block'; by: string } | undefined> {
+  try {
+    const verdict = labelVerdict(await $.model.classify(text, [AUTO_ALLOW, AUTO_BLOCK]))
+    if (verdict) return { verdict, by: 'Haiku' }
+  } catch {
+    // Claude gave no answer (the limit, for one): Gemini judges
+  }
+  try {
+    const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(autoPrompt(text)), timeoutMs: RATING_MS })
+    const verdict = parseVerdict(streamText(r.stdout))
+    if (verdict) return { verdict, by: 'Hydrogen' }
+  } catch {
+    // no verdict
+  }
+  return undefined
+}
+
 // agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then its
-// permission mode (bypass allows, dontAsk and plan deny, auto allows a read-like Claude tool), then the user. Nothing is
+// permission mode (bypass allows, dontAsk and plan deny, auto lets a classifier model decide), then the user. Nothing is
 // allowed when no one can be asked (a -p run) or the dialog is dismissed; a dismissed dialog (Esc) also sets
-// `dismissed`, and the turn stops, as Esc on Claude Code's own permission dialog does.
-async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>, claudeMode: string | undefined, dismissed: { value: boolean }): Promise<boolean> {
+// `gate.dismissed`, and the turn stops, as Esc on Claude Code's own permission dialog does.
+async function permit($: EngineInterface, line: PermissionLine, gate: Gate, description?: string): Promise<boolean> {
+  const { allowed, claudeMode } = gate
   if (ownToolAsk(line)) return true
   const key = permissionKey(line)
   if (allowed.has(key)) return true
@@ -338,14 +373,20 @@ async function permit($: EngineInterface, line: PermissionLine, allowed: Set<str
   }
   const byMode = unasked(claudeMode)
   if (byMode !== undefined) return byMode
-  if (claudeMode === 'auto' && line.kind === 'claude' && readLikeTool(line.title)) return true
+  if (claudeMode === 'auto') {
+    const auto = await autoVerdict($, autoCase(gate.request, line, description))
+    if (auto) {
+      gate.notes.push(auto.verdict === 'allow' ? `  ✓ auto mode (${auto.by})` : `  ✗ blocked by auto mode (${auto.by})`)
+      return auto.verdict === 'allow'
+    }
+  }
   try {
     const choice = await $.ui.ask(permissionQuestion(line), { options: [ALLOW, ALLOW_SESSION, DENY], header: 'agy' })
     if (choice === ALLOW_SESSION) allowed.add(key)
     return choice === ALLOW || choice === ALLOW_SESSION
   } catch (error) {
     // A -p run has no dialog ("no tool named AskUserQuestion"): a plain deny. Anything else is the dialog dismissed.
-    if (!/AskUserQuestion/.test(String(error))) dismissed.value = true
+    if (!/AskUserQuestion/.test(String(error))) gate.dismissed = true
     return false
   }
 }
@@ -432,7 +473,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
   let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
   let path = 'acp'
-  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode)
+  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text)
   if (bridged.sent || bridged.status === 'aborted') out = bridged
   else {
     // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
