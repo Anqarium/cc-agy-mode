@@ -31,7 +31,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 
 **Which Gemini model:** Hydrogen rates the prompt (0-100, one small agy call with the same rubric auto-model-effort gives Haiku), and the rating picks the model, following Google's [model guide](https://aistudio.google.com/docs/choosing-a-model): trivial → Hydrogen medium, simple → Hydrogen high, moderate → Neon medium, complex → Neon high, expert → Carbon high (Hydrogen is the fast, cheap one for everyday coding; Neon the middle one for multi-file work and debugging; Carbon the deepest and slowest, for the hardest problems). If the rating fails, Neon medium is used.
 
-**What you see:** each answer starts with a line such as `🔷 Gemini Neon · medium (agy)`, then agy's answer, with a `› tool: …` line for every tool agy starts. The terminal also shows a label right of the prompt. Esc stops agy.
+**What you see:** each answer starts with a line such as `🔷 Gemini Neon · medium (agy)`, then agy's answer, with a `› tool: …` line for every tool agy starts. The terminal shows a label right of the prompt; the desktop app shows it right-aligned on a row above the prompt. Esc stops agy.
 
 **Memory:** each session keeps one agy conversation, so Gemini remembers its own earlier turns, and it is given the part of your Claude conversation it has not seen (up to the last 30,000 characters). A turn that fails does not count as seen.
 
@@ -48,7 +48,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 The plugin is one hooks module (`hooks/register.ts` with the pure logic in `lib/`) and has no dependencies. It makes no network requests itself. A turn with screenshots also runs a short PowerShell (Windows) or `sh`/`base64`/`rm` (elsewhere) command to write and remove the temporary image files.
 
 - **Subprocess:** `agy --model <gemini model> --input-format stream-json --output-format stream-json [--conversation <id>]` in the session's folder, with the prompt (and the part of the conversation agy has not seen) on its standard input, and the rating call the same way with the rating prompt (the first 8,000 characters of your prompt). agy sends them to Google under your own Antigravity sign-in and acts in the folder with its own tools. Nothing runs while `/agy` is off.
-- **Hooks:** `turn.start` (reads the typed prompt), `turn.step` (answers it with agy; in `auto`, passes Claude's answer through), `command.run` (`/agy`), `session.start` (registers the command), `ui.render` on `SessionMode` (the label).
+- **Hooks:** `turn.start` (reads the typed prompt), `turn.step` (answers it with agy; in `auto`, passes Claude's answer through), `command.run` (`/agy`), `session.start` (registers the command), `ui.render` on `SessionMode` (the label in the terminal) and on `AbovePrompt` (the label on the desktop).
 - **Shared state:** it publishes `agy-mode.active` through `$.state`, true while agy-mode answers prompts itself, so a routing plugin can stay quiet.
 - **Local data:** the last 500 agy answers (rating, model, status, seconds, not your prompt text) in the plugin's own store, for `/agy log`.
 

@@ -1,7 +1,7 @@
 // agy-mode: answers prompts with Gemini through Google's Antigravity CLI (`agy`) instead of Claude, so work goes on when
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
-import type { EngineInterface, Register, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
@@ -206,6 +206,17 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
 
 export const register: Register = on => {
   const s: State = { mode: 'off', downUntil: 0, seen: 0 }
+
+  // The Claude desktop app does not draw SessionMode: there the label goes right-aligned on a row above the prompt band.
+  // The render event's own surface tells which one is drawing.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const inner = await next(e)
+    const text = notice ?? lasting
+    if (!text || e.surface !== 'desktop' || e.props.hasSurvey) return inner
+    const { Box, Text } = $.ui.resolve(e)
+    const row = h(Box, { justifyContent: 'flex-end', paddingX: 1 }, h(Text, { dimColor: true }, text)) as RenderElement
+    return h(Box, { flexDirection: 'column' }, row, inner) as RenderElement
+  })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const text = notice ?? lasting
