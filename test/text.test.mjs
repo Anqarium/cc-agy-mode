@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agyCommand, agyHeader, displayName, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, untilText, usageSummary } from "../lib/text.mjs";
+import { agyCommand, displayName, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, untilText, usageSummary } from "../lib/text.mjs";
 
 test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the log, unknown keeps the mode", () => {
   assert.equal(agyCommand("", "off").mode, "on");
@@ -29,8 +29,6 @@ test("label, notice, header and names", () => {
   assert.deepEqual(labelStyle("off", { model: "gemini-4-neon" }), {});
   assert.equal(modelStyle("gemini-4-carbon").bold, true);
   assert.match(modeNotice("auto"), /Gemini takes over/);
-  assert.equal(agyHeader("gemini-4-neon", "medium"), "🔆 Neon · medium (agy)\n\n");
-  assert.match(agyHeader("gemini-4-neon", "medium", true), /Claude gave no answer/);
 });
 
 test("logSummary: counts, the failed ones, the local clock", () => {

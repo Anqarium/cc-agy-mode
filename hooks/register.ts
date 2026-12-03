@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { agyCommand, agyHeader, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
+import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -103,7 +103,7 @@ async function rate($: EngineInterface, text: string): Promise<{ score?: number;
   }
 }
 
-type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; imagesPassed: boolean; fallback: boolean }
+type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; imagesPassed: boolean }
 type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number }
 
 // Answers the step with agy: its answer text, plus a short line per tool it starts, is streamed as the step's text.
@@ -116,8 +116,6 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
     answer += text
     return { kind: 'text', index: 0, text }
   }
-  // The label already names the model; the header only marks a takeover (Claude gave no answer), which is rare and unexpected.
-  if (turn.fallback) yield say(agyHeader(turn.model, turn.effort, true))
   if (turn.images) {
     const plural = turn.images > 1 ? 's' : ''
     yield say(turn.imagesPassed ? `(${turn.images} screenshot${plural} passed to agy as file${plural})\n\n` : `(${turn.images} screenshot${plural} could not be passed to agy)\n\n`)
@@ -228,7 +226,6 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     conversation: s.conversation,
     images: t.images.length,
     imagesPassed: saved !== undefined,
-    fallback: via === 'auto',
   })
   if (saved) await removeDir($, saved.dir)
   s.conversation = out.conversation ?? s.conversation
