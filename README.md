@@ -39,7 +39,8 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 
 - agy edits files and runs commands with its own tools, outside Claude Code's permission prompts and `/rewind`.
 - Screenshots reach agy as files: the plugin writes them to a temporary folder (`agy-mode-<turn>` in your temp directory), names the paths in the prompt so agy looks at them with its file tool, and deletes the folder when the turn ends. How well Gemini reads a screenshot depends on the model (Hydrogen is small); the answer says when they could not be passed.
-- Claude Code's MCP servers, skills and hooks are not available to agy.
+- Your `CLAUDE.md` files (your own in `~/.claude` and the project's `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`) are given to agy on its first turn of each session (up to 30,000 characters), since agy itself reads only `AGENTS.md` and `GEMINI.md`.
+- A typed skill (`/name args`) reaches agy as the skill's expanded text, so agy follows it with its own tools. Claude Code's MCP servers, subagents and hooks are not available to agy (agy has its own subagents and MCP servers).
 - If agy fails (not installed, quota, network), the error is shown and Claude is not asked. `/agy off` switches back.
 - With `/agy auto`, the switch happens when a Claude request returns no answer at all; whether the real usage limit looks exactly like that was only checked with a rejected request (an invalid model id), not with an exhausted limit.
 

@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, isSkillInvocation, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -193,6 +193,23 @@ async function removeDir($: EngineInterface, dir: string): Promise<void> {
   }
 }
 
+// The user's CLAUDE.md files, as Claude Code loads them: the user's own (~/.claude, or CLAUDE_CONFIG_DIR) and the
+// project's. A missing file is skipped.
+async function readRules($: EngineInterface): Promise<{ path: string; text: string }[]> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : undefined)
+  const paths = [...(configDir ? [`${configDir}/CLAUDE.md`] : []), 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']
+  const files: { path: string; text: string }[] = []
+  for (const path of paths) {
+    try {
+      files.push({ path, text: await $.fs.read(path) })
+    } catch {
+      // not there
+    }
+  }
+  return files
+}
+
 // The session's state, one object so top-level functions (which may take $) can read and change it.
 type State = {
   mode: Mode
@@ -219,7 +236,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
   const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
   const out = yield* runAgy($, e, signal, {
-    prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined),
+    prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined, s.conversation ? undefined : rulesText(await readRules($))),
     model: pick.model,
     effort: pick.effort,
     id: pick.id,
@@ -246,6 +263,8 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
 }
 
 export const register: Register = on => {
+  // The last typed skill's expanded text (skill.prompt comes before turn.start), used once.
+  let lastSkill: { skill: string; text: string } | undefined
   const s: State = { mode: 'off', downUntil: 0, seen: 0 }
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
@@ -304,6 +323,12 @@ export const register: Register = on => {
     return { text: result.message }
   })
 
+  on('skill.prompt', async ($, e, next) => {
+    const r = await next(e)
+    lastSkill = { skill: e.skill, text: r.text }
+    return r
+  })
+
   // The typed prompt; a turn without one (a background agent's notification, a continuation) goes to Claude.
   on('turn.start', async ($, e, next) => {
     s.turn = undefined
@@ -315,7 +340,10 @@ export const register: Register = on => {
       // The prompt being submitted is already the last message; agy gets it apart from what it missed.
       const tail = messages[messages.length - 1]
       const before = tail?.role === 'user' && tail.text.trim() === e.text.trim() ? messages.length - 1 : messages.length
-      s.turn = { text: e.text, images, before, used: false }
+      // A typed /skill: agy gets the skill's own text, not Claude Code's command wrapper.
+      const text = isSkillInvocation(e.text) && lastSkill ? skillPrompt(lastSkill.skill, lastSkill.text) : e.text
+      lastSkill = undefined
+      s.turn = { text, images, before, used: false }
     }
     return next(e)
   })

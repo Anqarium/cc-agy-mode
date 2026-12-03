@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, isSkillInvocation, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
   assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
@@ -102,4 +102,19 @@ test("screenshots: image blocks are read, the note names the files, the prompt c
   assert.equal(agyPrompt("p", "", "NOTE"), "p\n\nNOTE");
   const withHistory = agyPrompt("p", "H", "NOTE");
   assert.ok(withHistory.includes("<history>\nH\n</history>") && withHistory.endsWith("p\n\nNOTE"));
+});
+
+test("skills and rules: a typed skill is recognized, its text wrapped; CLAUDE.md files go in front, cut to fit", () => {
+  assert.equal(isSkillInvocation("<command-message>hello</command-message>\n<command-name>/hello</command-name>"), true);
+  assert.equal(isSkillInvocation("plain prompt"), false);
+  assert.match(skillPrompt("hello", " Say hi. "), /skill \/hello[\s\S]*<skill name="hello">\nSay hi\.\n<\/skill>$/);
+  assert.equal(rulesText([]), "");
+  assert.equal(rulesText([{ path: "a", text: "  " }]), "");
+  const two = rulesText([{ path: "g/CLAUDE.md", text: "global" }, { path: "CLAUDE.md", text: "project" }]);
+  assert.ok(two.includes('<rules path="g/CLAUDE.md">\nglobal\n</rules>') && two.includes('<rules path="CLAUDE.md">\nproject\n</rules>'));
+  const cut = rulesText([{ path: "x", text: "a".repeat(50) }, { path: "y", text: "b" }], 20);
+  assert.ok(cut.includes("…(cut)") && !cut.includes('path="y"'));
+  assert.ok(agyPrompt("p", "", undefined, "RULES").startsWith("RULES\n\np"));
+  assert.ok(agyPrompt("p", "H", undefined, "RULES").startsWith("RULES\n\nEarlier"));
+  assert.equal(agyPrompt("p", "", undefined, ""), "p");
 });
