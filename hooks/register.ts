@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, readLikeTool, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -181,9 +181,11 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let stderr = ''
   let buffer = ''
   let answers: { port: number; token: string } | undefined
+  // Set when the user dismisses a permission dialog (Esc): the turn stops there, the bridge and agy with it.
+  const dismissed = { value: false }
   try {
     const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode), turbo: turbo(claudeMode) }) })
-    for await (const piece of child) {
+    pieces: for await (const piece of child) {
       if (piece.stream === 'stderr') {
         stderr = (stderr + piece.text).slice(-2000)
         continue
@@ -209,21 +211,24 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) yield say(`\n› ${String(line.title)}\n`)
         } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
-          const allow = await permit($, line as PermissionLine, allowed, claudeMode)
+          const allow = await permit($, line as PermissionLine, allowed, claudeMode, dismissed)
           if (!allow) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
         } else if (line.t === 'mcp') {
           const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
           const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
           yield say(`\n› ${what}\n`)
-          const result = await claudeTool($, call, allowed, claudeMode)
+          const result = await claudeTool($, call, allowed, claudeMode, dismissed)
           if ((result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) yield say('  ✗ denied\n')
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
         } else if (line.t === 'done') status = 'ok'
         else if (line.t === 'error') error = String(line.message)
+        // Leaving the loop kills the bridge; agy exits when its input closes.
+        if (dismissed.value) break pieces
       }
     }
-    if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
+    if (dismissed.value) status = 'stopped'
+    else if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
   } catch (err) {
     status = `could not run: ${String(err).slice(0, 160)}`
     error = error ?? status
@@ -232,7 +237,8 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
   const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
-  if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
+  if (status === 'stopped') yield say('\n(stopped: the permission question was dismissed)')
+  else if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
   const done = !signal.aborted
   if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
   return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
@@ -242,7 +248,7 @@ type PermissionLine = { id: number; kind: string; title: string; name?: string; 
 
 // agy called a tool of the bridge's `claude` MCP server: claude_tools lists Claude Code's MCP tools, claude_tool_call
 // runs one after the same permission path as agy's own asks (kind "claude").
-async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, allowed: Set<string>, claudeMode: string | undefined): Promise<unknown> {
+async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, allowed: Set<string>, claudeMode: string | undefined, dismissed: { value: boolean }): Promise<unknown> {
   const tools = await $.tool.list()
   if (line.tool === 'claude_tools') return mcpText(toolListText(tools, line.args?.query))
   if (line.tool !== 'claude_tool_call') return mcpText(`No tool named ${line.tool}.`, true)
@@ -250,7 +256,7 @@ async function claudeTool($: EngineInterface, line: { id: number; tool: string; 
   const given = line.args?.arguments
   const args = given && typeof given === 'object' && !Array.isArray(given) ? (given as Record<string, unknown>) : {}
   if (!tools.some(t => t.mcp && t.name === name)) return mcpText(`No Claude MCP tool is named "${name}". Find it with claude_tools.`, true)
-  if (!(await permit($, { id: line.id, kind: 'claude', title: name, args }, allowed, claudeMode))) return mcpText('The user did not allow this call.', true)
+  if (!(await permit($, { id: line.id, kind: 'claude', title: name, args }, allowed, claudeMode, dismissed))) return mcpText('The user did not allow this call.', true)
   try {
     // Another server's tool: its argument type is not known here.
     const result: unknown = await $.tool.call({ ...args, tool: name } as never)
@@ -313,9 +319,10 @@ async function deleteFile($: EngineInterface, path: string) {
 }
 
 // agy asks before a command or an edit: Claude Code's own rules answer first ($.tool.check, no model call), then its
-// permission mode (bypass allows, dontAsk and plan deny), then the user. Nothing is allowed when no one can be asked
-// (a -p run) or the dialog is dismissed.
-async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>, claudeMode: string | undefined): Promise<boolean> {
+// permission mode (bypass allows, dontAsk and plan deny, auto allows a read-like Claude tool), then the user. Nothing is
+// allowed when no one can be asked (a -p run) or the dialog is dismissed; a dismissed dialog (Esc) also sets
+// `dismissed`, and the turn stops, as Esc on Claude Code's own permission dialog does.
+async function permit($: EngineInterface, line: PermissionLine, allowed: Set<string>, claudeMode: string | undefined, dismissed: { value: boolean }): Promise<boolean> {
   if (ownToolAsk(line)) return true
   const key = permissionKey(line)
   if (allowed.has(key)) return true
@@ -331,11 +338,14 @@ async function permit($: EngineInterface, line: PermissionLine, allowed: Set<str
   }
   const byMode = unasked(claudeMode)
   if (byMode !== undefined) return byMode
+  if (claudeMode === 'auto' && line.kind === 'claude' && readLikeTool(line.title)) return true
   try {
     const choice = await $.ui.ask(permissionQuestion(line), { options: [ALLOW, ALLOW_SESSION, DENY], header: 'agy' })
     if (choice === ALLOW_SESSION) allowed.add(key)
     return choice === ALLOW || choice === ALLOW_SESSION
-  } catch {
+  } catch (error) {
+    // A -p run has no dialog ("no tool named AskUserQuestion"): a plain deny. Anything else is the dialog dismissed.
+    if (!/AskUserQuestion/.test(String(error))) dismissed.value = true
     return false
   }
 }

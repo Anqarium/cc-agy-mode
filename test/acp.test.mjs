@@ -107,3 +107,9 @@ test("the question for a Claude tool shows its arguments", async () => {
   assert.match(q, /mcp__g__send with \{"to":"a@b.c"\}/);
   assert.match(q, /covers every call of this tool/);
 });
+
+test("auto mode: a Claude tool whose first verb reads passes without a question", async () => {
+  const { readLikeTool } = await import("../lib/acp.mjs");
+  for (const n of ["mcp__claude_ai_Google_Calendar__list_events", "mcp__notion__notion-search", "mcp__g__get_thread", "mcp__d__download_file_content"]) assert.equal(readLikeTool(n), true, n);
+  for (const n of ["mcp__g__send_message", "mcp__notion__notion-create-pages", "mcp__s__update_values", "mcp__x__frobnicate", ""]) assert.equal(readLikeTool(n), false, n);
+});
