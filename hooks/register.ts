@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
@@ -467,9 +467,12 @@ type State = {
 async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal, s: State, via: 'on' | 'auto'): AsyncGenerator<TurnStepChunk, TurnStepResult> {
   const t = s.turn!
   t.used = true
-  notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
-  const rated = await rate($, t.text)
-  const pick = agyModel(rated.score)
+  // A model named in the prompt (+carbon) answers without the rating, and its keyword does not go to agy.
+  const forced = forcedGemini(t.text)
+  if (!forced) notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
+  const rated: { score?: number; note?: string } = forced ? {} : await rate($, t.text)
+  const pick = forced ?? agyModel(rated.score)
+  const text = forced ? withoutKeywords(t.text) : t.text
   show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
   const all = await $.session.messages()
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
@@ -477,7 +480,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
   let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
   let path = 'acp'
-  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(t.text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
+  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
   if (bridged.sent || bridged.status === 'aborted') out = bridged
   else {
     // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
@@ -486,7 +489,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     out = yield* runAgy($, e, signal, {
       ...base,
       conversation: bridged.conversation ?? s.conversation,
-      prompt: agyPrompt(t.text, history, saved ? imageNote(saved.paths) : undefined, rules),
+      prompt: agyPrompt(text, history, saved ? imageNote(saved.paths) : undefined, rules),
       imagesPassed: saved !== undefined,
     })
     if (saved) await removeDir($, saved.dir)

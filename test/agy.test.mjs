@@ -119,3 +119,14 @@ test("skills and rules: a typed skill is recognized, its text wrapped; CLAUDE.md
   assert.ok(agyPrompt("p", "H", undefined, "RULES").startsWith("RULES\n\nEarlier"));
   assert.equal(agyPrompt("p", "", undefined, ""), "p");
 });
+
+test("forcedGemini: +hydrogen/+neon/+carbon pick the model, the most capable wins", async () => {
+  const { forcedGemini, withoutKeywords } = await import("../lib/agy.mjs");
+  assert.deepEqual(forcedGemini("+carbon bu hatayı bul"), { model: "gemini-4-carbon", effort: "high", id: "gemini-4-carbon-high", level: "forced" });
+  assert.equal(forcedGemini("şunu yap +Neon").id, "gemini-4-neon-medium");
+  assert.equal(forcedGemini("+hydrogen ve +carbon").model, "gemini-4-carbon");
+  assert.equal(forcedGemini("(+hydrogen)").model, "gemini-4-hydrogen");
+  for (const t of ["carbon fiber", "a+carbon", "x-+neon", "+neonlight", "+carbon.md dosyası", "+opus", "", undefined]) assert.equal(forcedGemini(t), undefined, String(t));
+  assert.equal(withoutKeywords("+carbon  bu hatayı  bul +neon"), "bu hatayı bul");
+  assert.equal(withoutKeywords("+carbon.md dosyası"), "+carbon.md dosyası");
+});
