@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, parseTriage, routeFor, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { agyCommand, agyHeader, label, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
+import { agyCommand, agyHeader, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -14,27 +14,54 @@ const RATING_MS = 90_000
 // plugin such as auto-model-effort can stay quiet.
 const activeState = { plugin: 'agy-mode', key: 'active' } as const
 
-// The label right of the prompt and a notice shown in its place for a few seconds (terminal; the desktop does not
-// draw SessionMode, there the header of each answer names the model). Module level: $ may only be passed to
-// functions declared at the top level of this file (validator rule).
+// The label right of the prompt and a notice shown in its place for a few seconds, drawn like auto-model-effort's: the
+// label in the answering model's color (a notice is dim, except a decision's detail line). Module level: $ may only be
+// passed to functions declared at the top level of this file (validator rule).
 let lasting: string | undefined
+let lastingColor: string | undefined
+let lastingBold = false
 let notice: string | undefined
+let noticeColored = false
 let noticeTimer: Timer | undefined
 let downTimer: Timer | undefined
 
-function setLabel($: EngineInterface, text: string | undefined) {
-  lasting = text
+// Whether the label is drawn in the model's color: not while a plain notice replaces it.
+function colored() {
+  return !!lastingColor && (!notice || noticeColored)
+}
+
+// The last decision as the lasting label; with `detail` its full line is shown for NOTICE_MS first.
+function show($: EngineInterface, mode: Mode, last: State['last'], detail = false) {
+  lasting = label(mode, last)
+  const style = labelStyle(mode, last)
+  lastingColor = style.color
+  lastingBold = !!style.bold
+  const full = detail ? labelDetail(mode, last) : undefined
+  if (full && full !== lasting) return notify($, full, NOTICE_MS, true)
   $.ui.invalidate('ui.render')
 }
 
-function notify($: EngineInterface, text: string, ms: number = NOTICE_MS) {
+function notify($: EngineInterface, text: string, ms: number = NOTICE_MS, keepColor = false) {
   noticeTimer?.cancel()
   notice = text
+  noticeColored = keepColor
   noticeTimer = $.clock.after(ms, () => {
     notice = undefined
+    noticeColored = false
     $.ui.invalidate('ui.render')
   })
   $.ui.invalidate('ui.render')
+}
+
+// The JSX factory `h` is typed as returning a RenderNode, but a `ui.render` hook must return a RenderElement. Every
+// element built here is one, so this narrows the type.
+function el(...args: Parameters<typeof h>): RenderElement {
+  return h(...args) as RenderElement
+}
+
+function labelText($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], text: string): RenderElement {
+  const { Text } = $.ui.resolve(e)
+  return colored() ? el(Text, { color: lastingColor, bold: lastingBold }, text) : el(Text, { dimColor: true }, text)
 }
 
 function publishActive($: EngineInterface, active: boolean) {
@@ -162,7 +189,7 @@ type State = {
   seen: number
   // The typed prompt of the running turn: `before` is how many messages precede it. Used by one agy answer.
   turn?: { text: string; images: { mediaType: string; data: string }[]; before: number; used: boolean }
-  last?: { model: string; effort: string }
+  last?: { model: string; effort: string; level?: string; score?: number }
 }
 
 // Rating, spawn, log, and what the next turn needs to know.
@@ -172,7 +199,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
   const rated = await rate($, t.text)
   const pick = agyModel(rated.score)
-  notify($, label(s.mode, pick) ?? '', NOTICE_MS)
+  show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
   const all = await $.session.messages()
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
   const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
@@ -189,8 +216,8 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   if (saved) await removeDir($, saved.dir)
   s.conversation = out.conversation ?? s.conversation
   if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
-  s.last = { model: pick.model, effort: pick.effort }
-  setLabel($, label(s.mode, s.last))
+  s.last = { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }
+  show($, s.mode, s.last)
   await record($, {
     id: pick.id,
     level: pick.level,
@@ -207,21 +234,27 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
 export const register: Register = on => {
   const s: State = { mode: 'off', downUntil: 0, seen: 0 }
 
-  // The Claude desktop app does not draw SessionMode: there the label goes right-aligned on a row above the prompt band.
-  // The render event's own surface tells which one is drawing.
+  // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
+  // the model's color, after the other modes (the same as auto-model-effort's).
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const text = notice ?? lasting
+    if (!text || e.surface === 'desktop') return next(e)
+    if (!colored()) return next({ ...e, props: { ...e.props, modes: [...e.props.modes, text] } })
+    const mine = labelText($, e, text)
+    if (!e.props.modes.length) return mine
+    const { Box, Text } = $.ui.resolve(e)
+    return el(Box, { flexDirection: 'row' }, await next(e), el(Text, { dimColor: true }, ' & '), mine)
+  })
+
+  // The desktop app does not draw SessionMode: there the label goes right-aligned on a row above the prompt band, in the
+  // model's color.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const inner = await next(e)
     const text = notice ?? lasting
     if (!text || e.surface !== 'desktop' || e.props.hasSurvey) return inner
-    const { Box, Text } = $.ui.resolve(e)
-    const row = h(Box, { justifyContent: 'flex-end', paddingX: 1 }, h(Text, { dimColor: true }, text)) as RenderElement
-    return h(Box, { flexDirection: 'column' }, row, inner) as RenderElement
-  })
-
-  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
-    const text = notice ?? lasting
-    if (!text || e.surface === 'desktop') return next(e)
-    return next({ ...e, props: { ...e.props, modes: [...e.props.modes, text] } })
+    const { Box } = $.ui.resolve(e)
+    const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
+    return el(Box, { flexDirection: 'column' }, el(Box, { justifyContent: 'flex-end' }, right), inner)
   })
 
   on('session.start', async ($, e, next) => {
@@ -249,7 +282,7 @@ export const register: Register = on => {
     s.downUntil = 0
     downTimer?.cancel()
     publishActive($, isActive(s.mode, await $.clock.now()))
-    setLabel($, label(s.mode, s.last))
+    show($, s.mode, s.last)
     notify($, modeNotice(s.mode))
     return { text: result.message }
   })

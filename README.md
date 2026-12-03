@@ -31,7 +31,7 @@ Or load it for one session only: `claude --plugin-dir <path to this repo>`. Upda
 
 **Which Gemini model:** Hydrogen rates the prompt (0-100, one small agy call with the same rubric auto-model-effort gives Haiku), and the rating picks the model, following Google's [model guide](https://aistudio.google.com/docs/choosing-a-model): trivial → Hydrogen medium, simple → Hydrogen high, moderate → Neon medium, complex → Neon high, expert → Carbon high (Hydrogen is the fast, cheap one for everyday coding; Neon the middle one for multi-file work and debugging; Carbon the deepest and slowest, for the hardest problems). If the rating fails, Neon medium is used.
 
-**What you see:** each answer starts with a line such as `🔷 Gemini Neon · medium (agy)`, then agy's answer, with a `› tool: …` line for every tool agy starts. The terminal shows a label right of the prompt; the desktop app shows it right-aligned on a row above the prompt. Esc stops agy.
+**What you see:** each answer starts with a line such as `🔆 Gemini Neon · medium (agy)`, then agy's answer, with a `› tool: …` line for every tool agy starts. Every model has its own icon and color, as in auto-model-effort: 💧 Hydrogen (teal), 🔆 Neon (blue), 💎 Carbon (violet, bold). The terminal shows a short label (`💎 Gemini Carbon · high`) right of the prompt; the desktop app shows it right-aligned on a row above the prompt. After each decision the full line (`… · expert 80 · agy auto`) is shown for a few seconds first. Esc stops agy.
 
 **Memory:** each session keeps one agy conversation, so Gemini remembers its own earlier turns, and it is given the part of your Claude conversation it has not seen (up to the last 30,000 characters). A turn that fails does not count as seen.
 

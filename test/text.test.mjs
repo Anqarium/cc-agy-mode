@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agyCommand, agyHeader, displayName, label, logSummary, modeNotice, takeoverNotice, untilText, usageSummary } from "../lib/text.mjs";
+import { agyCommand, agyHeader, displayName, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, untilText, usageSummary } from "../lib/text.mjs";
 
 test("agyCommand: no argument toggles on/off, on/off/auto set, log asks for the log, unknown keeps the mode", () => {
   assert.equal(agyCommand("", "off").mode, "on");
@@ -21,9 +21,14 @@ test("label, notice, header and names", () => {
   assert.equal(displayName("gemini-4-neon"), "Gemini Neon");
   assert.equal(label("off"), undefined);
   assert.equal(label("on"), "🔷 agy on");
-  assert.equal(label("auto", { model: "gemini-4-carbon", effort: "high" }), "🔷 Gemini Carbon · high · agy auto");
+  assert.equal(label("auto", { model: "gemini-4-carbon", effort: "high" }), "💎 Gemini Carbon · high");
+  assert.equal(labelDetail("auto", { model: "gemini-4-carbon", effort: "high", level: "expert", score: 80 }), "💎 Gemini Carbon · high · expert 80 · agy auto");
+  assert.equal(labelDetail("on", { model: "gemini-4-hydrogen", effort: "medium" }), "💧 Gemini Hydrogen · medium · agy on");
+  assert.deepEqual(labelStyle("on", { model: "gemini-4-neon" }), { icon: "🔆", color: "ide" });
+  assert.deepEqual(labelStyle("off", { model: "gemini-4-neon" }), {});
+  assert.equal(modelStyle("gemini-4-carbon").bold, true);
   assert.match(modeNotice("auto"), /Gemini takes over/);
-  assert.equal(agyHeader("gemini-4-neon", "medium"), "🔷 Gemini Neon · medium (agy)\n\n");
+  assert.equal(agyHeader("gemini-4-neon", "medium"), "🔆 Gemini Neon · medium (agy)\n\n");
   assert.match(agyHeader("gemini-4-neon", "medium", true), /Claude gave no answer/);
 });
 
