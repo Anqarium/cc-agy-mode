@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, unasked } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, permissionKey, permissionQuestion, turbo, unasked } from '../lib/acp.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -180,7 +180,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let buffer = ''
   let answers: { port: number; token: string } | undefined
   try {
-    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode) }) })
+    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode), turbo: turbo(claudeMode) }) })
     for await (const piece of child) {
       if (piece.stream === 'stderr') {
         stderr = (stderr + piece.text).slice(-2000)

@@ -38,7 +38,7 @@ test("promptBlocks adds images only when agy takes them; the request is one JSON
   assert.deepEqual(promptBlocks("hi", images, false), [{ type: "text", text: "hi" }]);
   const line = bridgeRequest({ model: "m", prompt: "a\nb" });
   assert.equal(line.split("\n").length, 2);
-  assert.deepEqual(JSON.parse(line), { model: "m", prompt: "a\nb", images: [], mode: "default" });
+  assert.deepEqual(JSON.parse(line), { model: "m", prompt: "a\nb", images: [], mode: "default", turbo: false });
 });
 
 test("agy follows Claude Code's permission mode", async () => {
@@ -55,4 +55,12 @@ test("agy follows Claude Code's permission mode", async () => {
   assert.equal(unasked("auto"), undefined);
   assert.equal(unasked("default"), undefined);
   assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p", mode: "auto" })).mode, "auto");
+});
+
+test("bypassPermissions starts agy's turbo", async () => {
+  const { turbo } = await import("../lib/acp.mjs");
+  assert.equal(turbo("bypassPermissions"), true);
+  assert.equal(turbo("auto"), false);
+  assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p", turbo: true })).turbo, true);
+  assert.equal(JSON.parse(bridgeRequest({ model: "m", prompt: "p" })).turbo, false);
 });

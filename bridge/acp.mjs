@@ -48,7 +48,7 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 out({ t: "ready", port: server.address().port, token });
 
 // --- agy acp ---
-const agy = spawn("agy", ["acp"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+const agy = spawn("agy", ["acp", ...(req.turbo === true ? ["--dangerously-skip-permissions"] : [])], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 let stderr = "";
 agy.stderr.on("data", (d) => { stderr = (stderr + d).slice(-1000); });
 agy.on("error", (e) => fail(`agy could not start: ${e.message}`));
