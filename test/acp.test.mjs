@@ -123,3 +123,42 @@ test("auto mode: the classifier case and its verdicts", async () => {
   assert.match(autoCase("evet, gönder", { kind: "claude", title: "t", args: {} }, "d", earlier), /^Earlier in the conversation \(context only\):\nUser: taslağı yaz\nAgent: Göndereyim mi\?\nThe user's request/);
   assert.doesNotMatch(autoCase("x", { kind: "claude", title: "t" }, "d"), /Earlier/);
 });
+
+test("claude MCP tools: argument names learned per tool, the intro and its signature", async () => {
+  const { toolKey, learnArgs, argsHint, toolsIntro, toolsSignature, toolListText, ARGS_MAX, INTRO_MAX } = await import("../lib/acp.mjs");
+  const cli = { name: "mcp__claude_ai_Google_Calendar__list_events", description: "Returns events", mcp: true };
+  const desktop = { name: "mcp__6ef51e11-015a__list_events", description: "Returns events", mcp: true };
+  // the same tool on the CLI and the desktop shares its key; another description does not
+  assert.equal(toolKey(cli), toolKey(desktop));
+  assert.notEqual(toolKey(cli), toolKey({ ...cli, description: "other" }));
+  let known = learnArgs({}, cli, { startTime: "2026-12-04T00:00:00", endTime: "x" });
+  known = learnArgs(known, desktop, { startTime: "y", calendarId: "primary" });
+  assert.deepEqual(Object.values(known), [["startTime", "endTime", "calendarId"]]);
+  assert.equal(JSON.stringify(known).includes("2026"), false, "values are never kept");
+  assert.equal(argsHint(known, desktop), " (arguments that worked before: startTime, endTime, calendarId)");
+  assert.equal(argsHint(known, { name: "mcp__x__y", description: "" }), "");
+  assert.equal(learnArgs(known, cli, {}), known);
+  let many = {};
+  for (let i = 0; i < ARGS_MAX + 5; i++) many = learnArgs(many, { name: `mcp__s__t${i}`, description: "" }, { a: 1 });
+  assert.equal(Object.keys(many).length, ARGS_MAX);
+  assert.ok(many[toolKey({ name: `mcp__s__t${ARGS_MAX + 4}`, description: "" })], "the newest is kept");
+
+  const tools = [cli, { name: "mcp__claude_ai_Gmail__list_labels", description: "List labels", mcp: true }, { name: "Bash", description: "shell", mcp: false }];
+  const intro = toolsIntro(tools, known);
+  assert.match(intro, /\(2\)/);
+  assert.match(intro, /- mcp__claude_ai_Google_Calendar__: list_events \(args: startTime, endTime, calendarId\)/);
+  assert.match(intro, /- mcp__claude_ai_Gmail__: list_labels/);
+  assert.doesNotMatch(intro, /Bash/);
+  assert.equal(toolsIntro([{ name: "Bash", mcp: false }], {}), undefined);
+  assert.match(toolListText(tools, "calendar", known), /arguments that worked before: startTime/);
+  // the signature changes with the list and with a learned argument
+  const sig = toolsSignature(tools, known);
+  assert.equal(sig, toolsSignature([...tools], known));
+  assert.notEqual(sig, toolsSignature(tools.slice(1), known));
+  assert.notEqual(sig, toolsSignature(tools, learnArgs(known, tools[1], { maxResults: 5 })));
+  // ~210 tools stay small; a huge list is cut
+  const lots = Array.from({ length: 210 }, (_, i) => ({ name: `mcp__server${i % 12}__some_tool_${i}`, description: "d", mcp: true }));
+  assert.ok(toolsIntro(lots, {}).length < 6000, String(toolsIntro(lots, {}).length));
+  const huge = Array.from({ length: 2000 }, (_, i) => ({ name: `mcp__s${i}__tool_with_a_long_name_${i}`, description: "d", mcp: true }));
+  assert.ok(toolsIntro(huge, {}).length < INTRO_MAX + 1000);
+});

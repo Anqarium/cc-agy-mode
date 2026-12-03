@@ -130,3 +130,9 @@ test("forcedGemini: +hydrogen/+neon/+carbon pick the model, the most capable win
   assert.equal(withoutKeywords("+carbon  bu hatayı  bul +neon"), "bu hatayı bul");
   assert.equal(withoutKeywords("+carbon.md dosyası"), "+carbon.md dosyası");
 });
+
+test("keywordSpans: where the keywords stand, for painting them", async () => {
+  const { keywordSpans } = await import("../lib/agy.mjs");
+  assert.deepEqual(keywordSpans("+neon merhaba +Carbon"), [{ start: 0, end: 5, name: "neon" }, { start: 14, end: 21, name: "carbon" }]);
+  assert.deepEqual(keywordSpans("a+carbon +carbon.md +opus"), []);
+});

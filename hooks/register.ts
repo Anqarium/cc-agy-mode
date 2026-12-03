@@ -2,13 +2,15 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
+import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { ALLOW, ALLOW_SESSION, DENY, agyMode, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { agyCommand, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
 const AUTO_LAST_KEY = 'autoLast'
+// The argument keys of Claude MCP tool calls that worked, by tool (lib/acp.mjs learnArgs).
+const TOOL_ARGS_KEY = 'toolArgs'
 const LOG_MAX = 500
 const NOTICE_MS = 5000
 const RATING_MS = 90_000
@@ -257,7 +259,8 @@ type PermissionLine = { id: number; kind: string; title: string; name?: string; 
 // runs one after the same permission path as agy's own asks (kind "claude").
 async function claudeTool($: EngineInterface, line: { id: number; tool: string; args: Record<string, unknown> }, gate: Gate): Promise<unknown> {
   const tools = await $.tool.list()
-  if (line.tool === 'claude_tools') return mcpText(toolListText(tools, line.args?.query))
+  const known = ((await $.store.get(TOOL_ARGS_KEY)) as Record<string, string[]> | undefined) ?? {}
+  if (line.tool === 'claude_tools') return mcpText(toolListText(tools, line.args?.query, known))
   if (line.tool !== 'claude_tool_call') return mcpText(`No tool named ${line.tool}.`, true)
   const name = String(line.args?.name ?? '')
   const given = line.args?.arguments
@@ -271,10 +274,14 @@ async function claudeTool($: EngineInterface, line: { id: number; tool: string; 
   }
   try {
     // Another server's tool: its argument type is not known here.
-    const result: unknown = await $.tool.call({ ...args, tool: name } as never)
+    const result = (await $.tool.call({ ...args, tool: name } as never)) as { deny?: string; isError?: boolean }
+    if (result.deny !== undefined) return mcpText(result.deny, true)
+    // The server's own error text says what was wrong; the argument names that worked before help the retry.
+    if (result.isError) return mcpText(`${toolResultText(result)}${argsHint(known, tool)}`, true)
+    await $.store.set(TOOL_ARGS_KEY, learnArgs(known, tool, args)).catch(() => {})
     return mcpText(toolResultText(result))
   } catch (error) {
-    return mcpText(String(error).slice(0, 2000), true)
+    return mcpText(`${String(error).slice(0, 2000)}${argsHint(known, tool)}`, true)
   }
 }
 type EditLine = { path: string; oldText?: string; newText?: string; tooLarge?: boolean }
@@ -461,6 +468,24 @@ type State = {
   allowed: Set<string>
   // Claude Code's permission mode at the last typed prompt (default, acceptEdits, auto, bypassPermissions, ...).
   permissionMode?: string
+  // The signature (lib/acp.mjs toolsSignature) of the Claude MCP tool list agy's conversation last got: kept with the
+  // conversation, not in $.store, since each Claude session starts a new agy conversation that has seen no list.
+  toolsSent?: string
+}
+
+// The Claude MCP tool list for agy's prompt: on a conversation's first turn, and again when the list (or an argument
+// learned for it) changed, as when a server connects late. Never throws: a failed read only costs the intro.
+async function toolsForAgy($: EngineInterface, s: State): Promise<{ intro?: string; signature?: string }> {
+  try {
+    const tools = await $.tool.list()
+    const known = ((await $.store.get(TOOL_ARGS_KEY)) as Record<string, string[]> | undefined) ?? {}
+    const signature = toolsSignature(tools, known)
+    if (s.conversation && s.toolsSent === signature) return { signature }
+    return { intro: toolsIntro(tools, known), signature }
+  } catch (error) {
+    $.ui.log(`agy-mode: the Claude tool list was not read: ${String(error).slice(0, 120)}`, { to: 'debug' })
+    return {}
+  }
 }
 
 // Rating, spawn, log, and what the next turn needs to know.
@@ -477,11 +502,15 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const all = await $.session.messages()
   const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
   const rules = s.conversation ? undefined : rulesText(await readRules($))
+  if (!s.conversation) s.toolsSent = undefined
+  const tools = await toolsForAgy($, s)
   const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
   let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
   let path = 'acp'
-  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(text, history, undefined, rules), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
+  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(text, history, undefined, [rules, tools.intro].filter(Boolean).join('\n\n') || undefined), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
   if (bridged.sent || bridged.status === 'aborted') out = bridged
+  // Only the ACP path has the `claude` MCP server, so only a prompt sent there counts as agy having the list.
+  if (bridged.sent) s.toolsSent = tools.signature
   else {
     // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
     path = `cli (bridge: ${bridged.error ?? bridged.status})`.slice(0, 160)
@@ -513,6 +542,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     seconds: out.seconds,
     path,
     ...(rated.note ? { note: rated.note } : {}),
+    ...(bridged.sent && tools.intro ? { toolsIntro: tools.intro.length } : {}),
     ...(t.images.length ? { images: t.images.length } : {}),
   })
   return out.result
@@ -547,6 +577,16 @@ export const register: Register = on => {
     const { Box } = $.ui.resolve(e)
     const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
     return el(Box, { flexDirection: 'column' }, el(Box, { justifyContent: 'flex-end' }, right), inner)
+  })
+
+  // A `+hydrogen`/`+neon`/`+carbon` in the draft is painted in its model's color, only while agy would answer the
+  // prompt (the keyword means nothing to Claude), as auto-model-effort paints `+opus`.
+  on('prompt.edit', async ($, e, next) => {
+    const r = await next(e)
+    const spans = keywordSpans(r.text)
+    if (!spans.length || routeFor(s.mode, await $.clock.now(), s.downUntil) !== 'agy') return r
+    const paint = spans.map((w: { start: number; end: number; name: string }) => ({ start: w.start, end: w.end, color: modelStyle(w.name).color ?? 'claude', bold: true }))
+    return { ...r, decorations: [...(r.decorations ?? []), ...paint] }
   })
 
   on('session.start', async ($, e, next) => {
