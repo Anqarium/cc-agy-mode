@@ -8,6 +8,7 @@ import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, tak
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
+const AUTO_LAST_KEY = 'autoLast'
 const LOG_MAX = 500
 const NOTICE_MS = 5000
 const RATING_MS = 90_000
@@ -374,7 +375,10 @@ async function permit($: EngineInterface, line: PermissionLine, gate: Gate, desc
   const byMode = unasked(claudeMode)
   if (byMode !== undefined) return byMode
   if (claudeMode === 'auto') {
-    const auto = await autoVerdict($, autoCase(gate.request, line, description, gate.earlier))
+    const text = autoCase(gate.request, line, description, gate.earlier)
+    const auto = await autoVerdict($, text)
+    // The last case and its verdict, for /agy log: what the classifier saw is otherwise invisible.
+    await $.store.set(AUTO_LAST_KEY, { t: await $.clock.now(), verdict: auto?.verdict ?? 'none', by: auto?.by ?? '-', text }).catch(() => {})
     if (auto) {
       gate.notes.push(auto.verdict === 'allow' ? `  ✓ auto mode (${auto.by})` : `  ✗ blocked by auto mode (${auto.by})`)
       return auto.verdict === 'allow'
@@ -555,7 +559,7 @@ export const register: Register = on => {
   on('command.run', { command: 'agy' }, async ($, e) => {
     const result = agyCommand(e.args, s.mode)
     if (result.undo) return { text: await undoLast($) }
-    if (result.log) return { text: logSummary((await $.store.get(LOG_KEY)) as Parameters<typeof logSummary>[0]) }
+    if (result.log) return { text: logSummary((await $.store.get(LOG_KEY)) as Parameters<typeof logSummary>[0], undefined, (await $.store.get(AUTO_LAST_KEY)) as Parameters<typeof logSummary>[2]) }
     if (result.usage) {
       try {
         const r = await $.process.run(['agy', 'usage', '--json'], { timeoutMs: 20_000 })

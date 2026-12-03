@@ -40,6 +40,9 @@ test("logSummary: counts, the failed ones, the local clock", () => {
   assert.match(log, /2 agy answers · 1 not ok/);
   assert.match(log, /gemini-4-neon-medium {2}moderate \(30\) · on · 12s/);
   assert.match(log, /unrated · auto \(Claude gave no answer\) · error: quota \(unparseable: x\)/);
+  assert.doesNotMatch(log, /auto-mode/);
+  const withAuto = logSummary([{ t: 0, id: "x", via: "on", status: "ok" }], 10, { t: 0, verdict: "block", by: "Haiku", text: "CASE" });
+  assert.match(withAuto, /Last auto-mode decision \(.+\): block by Haiku\. The case it judged:\nCASE$/);
 });
 
 test("takeoverNotice: names the window and the return time when known", () => {
