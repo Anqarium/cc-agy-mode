@@ -116,7 +116,8 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
     answer += text
     return { kind: 'text', index: 0, text }
   }
-  yield say(agyHeader(turn.model, turn.effort, turn.fallback))
+  // The label already names the model; the header only marks a takeover (Claude gave no answer), which is rare and unexpected.
+  if (turn.fallback) yield say(agyHeader(turn.model, turn.effort, true))
   if (turn.images) {
     const plural = turn.images > 1 ? 's' : ''
     yield say(turn.imagesPassed ? `(${turn.images} screenshot${plural} passed to agy as file${plural})\n\n` : `(${turn.images} screenshot${plural} could not be passed to agy)\n\n`)
