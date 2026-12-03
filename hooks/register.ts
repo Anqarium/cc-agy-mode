@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, isActive, isSkillInvocation, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { agyCommand, label, labelDetail, labelStyle, logSummary, modeNotice, takeoverNotice, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -332,6 +332,9 @@ export const register: Register = on => {
   // The typed prompt; a turn without one (a background agent's notification, a continuation) goes to Claude.
   on('turn.start', async ($, e, next) => {
     s.turn = undefined
+    // Used once, and only for the same command: a skill expanded earlier never attaches to a later prompt.
+    const skill = lastSkill
+    lastSkill = undefined
     if (s.mode !== 'off' && e.text.trim()) {
       const messages = await $.session.messages()
       const apiMessages = (await $.session.messages({ as: 'api' })) as { role?: string; content?: unknown }[]
@@ -341,8 +344,7 @@ export const register: Register = on => {
       const tail = messages[messages.length - 1]
       const before = tail?.role === 'user' && tail.text.trim() === e.text.trim() ? messages.length - 1 : messages.length
       // A typed /skill: agy gets the skill's own text, not Claude Code's command wrapper.
-      const text = isSkillInvocation(e.text) && lastSkill ? skillPrompt(lastSkill.skill, lastSkill.text) : e.text
-      lastSkill = undefined
+      const text = skill && invokedSkill(e.text) === skill.skill ? skillPrompt(skill.skill, skill.text) : e.text
       s.turn = { text, images, before, used: false }
     }
     return next(e)

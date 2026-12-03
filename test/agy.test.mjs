@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, isSkillInvocation, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, invokedSkill, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
   assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
@@ -105,8 +105,9 @@ test("screenshots: image blocks are read, the note names the files, the prompt c
 });
 
 test("skills and rules: a typed skill is recognized, its text wrapped; CLAUDE.md files go in front, cut to fit", () => {
-  assert.equal(isSkillInvocation("<command-message>hello</command-message>\n<command-name>/hello</command-name>"), true);
-  assert.equal(isSkillInvocation("plain prompt"), false);
+  assert.equal(invokedSkill("<command-message>hello</command-message><command-name>/hello</command-name>"), "hello");
+  assert.equal(invokedSkill("<command-name>/plugin:review</command-name>"), "plugin:review");
+  assert.equal(invokedSkill("plain prompt"), undefined);
   assert.match(skillPrompt("hello", " Say hi. "), /skill \/hello[\s\S]*<skill name="hello">\nSay hi\.\n<\/skill>$/);
   assert.equal(rulesText([]), "");
   assert.equal(rulesText([{ path: "a", text: "  " }]), "");
