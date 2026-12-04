@@ -83,7 +83,14 @@ test("undo: the command and its reply", async () => {
 });
 
 test("tool formatting, hiding, summary and spinner label", async () => {
-  const { isHiddenTool, formatToolTitle, toolsSummary, spinnerToolLabel } = await import("../lib/text.mjs");
+  const { isHiddenTool, formatToolTitle, toolsSummary, spinnerToolLabel, splitAskLines, askRowLabel, chevron } = await import("../lib/text.mjs");
+  const split = splitAskLines("› Which color do you prefer? → Green\n› Which ID? → (skipped)\n\nYeşil rengini seçtiniz.");
+  assert.deepEqual(split.asks, [{ question: "Which color do you prefer?", answer: "Green" }, { question: "Which ID?", answer: undefined }]);
+  assert.equal(split.text, "Yeşil rengini seçtiniz.");
+  assert.equal(splitAskLines("plain › text").text, "plain › text");
+  assert.equal(askRowLabel(split.asks[0]), "Asked “Which color do you prefer?” Answered");
+  assert.equal(askRowLabel(split.asks[1]), "Asked “Which ID?” Skipped");
+  assert.equal(chevron(false), "›");
   assert.equal(isHiddenTool({ name: "update_steps", title: "Run update_steps" }), true);
   assert.equal(isHiddenTool({ name: "", title: "Run update_steps" }), true);
   assert.equal(isHiddenTool({ name: "run_command", title: "git status" }), false);
@@ -98,7 +105,9 @@ test("tool formatting, hiding, summary and spinner label", async () => {
     { kind: "other", title: "File README.md", notes: [] },
     { kind: "claude", title: "claude: send_message", notes: ["✗ blocked by auto mode (Haiku)"] },
   ]);
-  assert.equal(summary, "2 commands · 1 file · 1 MCP call · 1 blocked");
+  assert.equal(summary, "Read 1 file, ran 2 commands, used 1 tool, 1 blocked");
+  assert.equal(toolsSummary([{ kind: "read", title: "README.md", notes: [] }]), "Read 1 file");
+  assert.equal(toolsSummary([{ kind: "edit", title: "a", notes: [] }, { kind: "edit", title: "b", notes: ["✗ denied"] }]), "Edited 2 files, 1 denied");
   assert.equal(toolsSummary([]), "");
 
   assert.equal(spinnerToolLabel({ kind: "execute", title: "git status" }, 3, "Hydrogen"), "Hydrogen: Running git status (3 tools)");

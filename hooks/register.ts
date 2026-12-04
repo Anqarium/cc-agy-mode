@@ -4,7 +4,7 @@
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
+import { askRowLabel, chevron, splitAskLines, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -719,32 +719,38 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } })
   })
 
-  // Collapsible tool summary above agy's reply, matching Claude's folded tool groups.
+  // agy's reply drawn as Claude draws its own: the folded tool group above it ("Ran 2 commands ›") and each answered
+  // ask_question as an AskUserQuestion row ("Asked “…” Answered ›"); the stored text keeps the "› q → a" lines.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (!e.props.isFirstOfReply) return next(e)
-    const entry = findTurnTools(e.requestId, e.props.text)
-    if (!entry) return next(e)
+    const split = splitAskLines(e.props.text)
+    const entry = e.props.isFirstOfReply ? findTurnTools(e.requestId, e.props.text) : undefined
+    if (!entry && !split.asks.length) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const isOpen = expandedTurns.has(entry.key)
-    const toggle = el(Button, {
-      key: `agy-tools-${entry.key}`,
-      label: `${isOpen ? '▾' : '▸'} ${entry.summary}`,
-      plain: true,
-      dimColor: true,
-      onPress: () => {
-        if (expandedTurns.has(entry.key)) expandedTurns.delete(entry.key)
-        else expandedTurns.add(entry.key)
-        $.ui.invalidate('ui.render')
-      },
-    })
-    const details = isOpen
-      ? el(
-          Box,
-          { flexDirection: 'column', paddingLeft: 2 },
-          ...entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `› ${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`)),
-        )
-      : null
-    return el(Box, { flexDirection: 'column' }, toggle, details, await next(e))
+    const foldable = (key: string, label: string, body: () => RenderElement[]) => {
+      const isOpen = expandedTurns.has(key)
+      return [
+        el(Button, {
+          key,
+          label: `${label} ${chevron(isOpen)}`,
+          plain: true,
+          dimColor: true,
+          onPress: () => {
+            if (expandedTurns.has(key)) expandedTurns.delete(key)
+            else expandedTurns.add(key)
+            $.ui.invalidate('ui.render')
+          },
+        }),
+        isOpen ? el(Box, { key: `${key}-body`, flexDirection: 'column', paddingLeft: 2 }, ...body()) : null,
+      ]
+    }
+    const rows: (RenderElement | null)[] = []
+    if (entry)
+      rows.push(...foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
+    split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
+      rows.push(...foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q', dimColor: true }, ask.question), el(Text, { key: 'a', dimColor: true }, ask.answer ?? 'Skipped')])),
+    )
+    const body = split.asks.length ? (split.text ? await next({ ...e, props: { ...e.props, text: split.text } }) : null) : await next(e)
+    return el(Box, { flexDirection: 'column' }, ...rows, body)
   })
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
