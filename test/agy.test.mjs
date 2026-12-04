@@ -1,5 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { closingQuestion, parseReplyGuess, replyGuessInput } from "../lib/agy.mjs";
+
+test("closingQuestion finds the answer's last-line question, parseReplyGuess keeps one short line", () => {
+  assert.equal(closingQuestion("Done.\n\n**Sorun 1'i düzelteyim mi?**\n"), "Sorun 1'i düzelteyim mi?");
+  assert.equal(closingQuestion("What is it?\nIt is done."), undefined);
+  assert.equal(closingQuestion(""), undefined);
+  assert.equal(parseReplyGuess("\"Evet, düzelt\"\n"), "Evet, düzelt");
+  assert.equal(parseReplyGuess(""), undefined);
+  assert.equal(parseReplyGuess("x".repeat(61)), undefined);
+  assert.match(replyGuessInput("Q?", "A"), /<question>Q\?<\/question>/);
+});
+
 import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, invokedSkill, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {

@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
@@ -150,6 +150,20 @@ async function record($: EngineInterface, entry: Record<string, unknown>) {
   await $.store.set(LOG_KEY, [...old, { t, ...entry }].slice(-LOG_MAX))
 }
 
+// After an agy answer that ends with a question: Hydrogen guesses the reply and it becomes the prompt box's suggestion
+// (Claude Code's own guess runs on Claude and is missing for agy's turns). Best effort, never throws.
+async function suggestReply($: EngineInterface, answer: string): Promise<void> {
+  const question = closingQuestion(answer)
+  if (!question) return
+  try {
+    const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(replyGuessInput(question, answer)), timeoutMs: RATING_MS })
+    const text = parseReplyGuess(streamText(r.stdout))
+    if (text) await $.prompt.suggest({ text })
+  } catch {
+    // no suggestion
+  }
+}
+
 // Hydrogen rates the prompt (0-100). Never throws: a failed call becomes a note and the default model is used.
 async function rate($: EngineInterface, text: string): Promise<{ score?: number; note?: string }> {
   try {
@@ -295,6 +309,8 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
                   const pairs: [string, string][] = []
                   for (const q of questions) pairs.push([q.question, await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) })])
                   followUp = answersPrompt(pairs)
+                  // In place of the hidden question text, so the answer (and later Claude turns) shows what was chosen.
+                  yield say(`${answer && !answer.endsWith('\n') ? '\n\n' : ''}${pairs.map(([q, a]) => `› ${q} → ${a}`).join('\n')}\n\n`)
                 } catch {
                   // dismissed, or no one to ask (-p): agy's text version of the question stays
                 }
@@ -656,6 +672,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
       if (saved) await removeDir($, saved.dir)
     }
     recordTurnTools($, e.turnId, out.tools, out.result.answer)
+    if (out.status === 'ok') void suggestReply($, out.result.answer)
     // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
     if (bridged.sent || path !== 'acp') {
       const at = new Date(await $.clock.now()).toISOString()
