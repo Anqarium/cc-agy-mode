@@ -205,4 +205,6 @@ test("ask_question tool calls carry their questions; answers go back as a prompt
   assert.equal(updateLine({ sessionUpdate: "tool_call", name: "run_command", title: "ls", kind: "execute", args }).questions, undefined);
   const prompt = answersPrompt([["Which ID?", "a"], ["Which parts?", "x,y"]]);
   assert.ok(prompt.includes("- Which ID? → a\n- Which parts? → x,y\n"));
+  assert.ok(answersPrompt([["Which ID?", "a"], ["Which parts?", undefined]]).includes("- Which parts? → (not answered)"));
+  assert.match(answersPrompt([["Which ID?", undefined]]), /^The user did not answer the questions\./);
 });

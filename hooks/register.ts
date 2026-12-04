@@ -302,18 +302,23 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
             }
           } else if (line.t === 'tool') {
             if (line.name === ASK_TOOL) {
-              // A question with 2-4 options each gets a dialog; any other shape stays as agy's own text.
+              // A question with 2-4 options each gets a dialog; any other shape stays as agy's own text. As with Claude's
+              // own AskUserQuestion: Skip leaves the question unanswered and agy goes on; Esc stops the turn.
               const questions = (Array.isArray(line.questions) ? line.questions : []) as { question: string; options: string[]; multi: boolean }[]
               if (questions.length && !followUp) {
-                try {
-                  const pairs: [string, string][] = []
-                  for (const q of questions) pairs.push([q.question, await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) })])
-                  followUp = answersPrompt(pairs)
-                  // In place of the hidden question text, so the answer (and later Claude turns) shows what was chosen.
-                  yield say(`${answer && !answer.endsWith('\n') ? '\n\n' : ''}${pairs.map(([q, a]) => `› ${q} → ${a}`).join('\n')}\n\n`)
-                } catch {
-                  // dismissed, or no one to ask (-p): agy's text version of the question stays
+                const pairs: [string, string | undefined][] = []
+                for (const q of questions) {
+                  let reply: string | undefined
+                  try {
+                    reply = await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) })
+                  } catch {
+                    if (signal.aborted) break pieces // Esc: the turn stops, the bridge and agy with it
+                  }
+                  pairs.push([q.question, reply])
                 }
+                followUp = answersPrompt(pairs)
+                // In place of the hidden question text, so the answer (and later Claude turns) shows what was chosen.
+                yield say(`${answer && !answer.endsWith('\n') ? '\n\n' : ''}${pairs.map(([q, a]) => `› ${q} → ${a ?? '(skipped)'}`).join('\n')}\n\n`)
               }
               continue
             }
