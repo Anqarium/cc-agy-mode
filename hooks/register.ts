@@ -728,7 +728,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const foldable = (key: string, label: string, body: () => RenderElement[]) => {
       const isOpen = expandedTurns.has(key)
-      return [
+      return el(Box, { key: `${key}-row`, flexDirection: 'column' },
         el(Button, {
           key,
           label: `${label} ${chevron(isOpen)}`,
@@ -741,16 +741,17 @@ export const register: Register = on => {
           },
         }),
         isOpen ? el(Box, { key: `${key}-body`, flexDirection: 'column', paddingLeft: 2 }, ...body()) : null,
-      ]
+      )
     }
     const rows: (RenderElement | null)[] = []
     if (entry)
-      rows.push(...foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
+      rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
-      rows.push(...foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q', dimColor: true }, ask.question), el(Text, { key: 'a', dimColor: true }, ask.answer ?? 'Skipped')])),
+      rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q', dimColor: true }, ask.question), el(Text, { key: 'a', dimColor: true }, ask.answer ?? 'Skipped')])),
     )
     const body = split.asks.length ? (split.text ? await next({ ...e, props: { ...e.props, text: split.text } }) : null) : await next(e)
-    return el(Box, { flexDirection: 'column' }, ...rows, body)
+    // Claude separates each row, and the rows from the text, by one line.
+    return el(Box, { flexDirection: 'column', gap: 1 }, ...rows.filter(Boolean), body)
   })
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
