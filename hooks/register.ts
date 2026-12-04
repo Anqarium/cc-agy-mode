@@ -4,7 +4,7 @@
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, DENY, agyMode, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { agyCommand, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, takeoverNotice, undoSummary, usageSummary } from '../lib/text.mjs'
+import { agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -32,6 +32,62 @@ let noticeTimer: Timer | undefined
 let downTimer: Timer | undefined
 // Whether agy-mode answers prompts itself right now (the `active` state): only then is the label shared.
 let activeNow = false
+let liveSpinner: string | undefined
+
+type ToolEntry = { id?: string; kind: string; name: string; title: string; notes: string[] }
+type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string }
+
+const MAX_TOOL_TURNS = 100
+const turnToolsList: TurnTools[] = []
+const byRequestId = new Map<string, TurnTools>()
+const matchedKeys = new Set<string>()
+const expandedTurns = new Set<string>()
+
+function setSpinner($: EngineInterface, text: string | undefined) {
+  if (liveSpinner === text) return
+  liveSpinner = text
+  $.ui.invalidate('ui.render')
+}
+
+function addTool(list: ToolEntry[], item: { id?: string; kind: string; name: string; title: string }): ToolEntry | undefined {
+  if (isHiddenTool(item)) return undefined
+  if (item.id) {
+    const existing = list.find(t => t.id === item.id)
+    if (existing) {
+      existing.title = item.title
+      return existing
+    }
+  }
+  const entry: ToolEntry = { ...item, notes: [] }
+  list.push(entry)
+  return entry
+}
+
+function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], answer: string) {
+  if (!tools.length) return
+  const summary = toolsSummary(tools)
+  if (!summary) return
+  const answerHead = answer.trim().slice(0, 120)
+  turnToolsList.push({ key, tools, summary, answerHead })
+  if (turnToolsList.length > MAX_TOOL_TURNS) turnToolsList.shift()
+  $.ui.invalidate('ui.render')
+}
+
+function findTurnTools(requestId: string, text: string): TurnTools | undefined {
+  const cached = byRequestId.get(requestId)
+  if (cached) return cached
+  const trimmed = text.trim()
+  for (let i = turnToolsList.length - 1; i >= 0; i--) {
+    const candidate = turnToolsList[i]!
+    if (matchedKeys.has(candidate.key)) continue
+    if (!candidate.answerHead || trimmed.startsWith(candidate.answerHead)) {
+      byRequestId.set(requestId, candidate)
+      matchedKeys.add(candidate.key)
+      return candidate
+    }
+  }
+  return undefined
+}
 
 // Whether the label is drawn in the model's color: not while a plain notice replaces it.
 function colored() {
@@ -108,13 +164,14 @@ async function rate($: EngineInterface, text: string): Promise<{ score?: number;
 }
 
 type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; imagesPassed: boolean }
-type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number }
+type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number; tools: ToolEntry[] }
 
-// Answers the step with agy: its answer text, plus a short line per tool it starts, is streamed as the step's text.
-// A failure is shown and never retried on Claude (Claude may be out of quota). Esc aborts the spawn, which kills the
-// child.
+// Answers the step with agy: its answer text is streamed as the step's text, while tool calls are collected for the
+// live Spinner and the collapsible summary above the reply. A failure is shown and never retried on Claude (Claude may
+// be out of quota). Esc aborts the spawn, which kills the child.
 async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn): AsyncGenerator<TurnStepChunk, AgyOutcome> {
   const t0 = await $.clock.now()
+  const tools: ToolEntry[] = []
   let answer = ''
   const say = (text: string): TurnStepChunk => {
     answer += text
@@ -141,8 +198,14 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
         const ev = agyEvent(line)
         if (!ev) continue
         if (ev.conversation) conversation = ev.conversation
-        if (ev.text) yield say(ev.text)
-        if (ev.tool) yield say(`\n› ${ev.tool}\n`)
+        if (ev.text) {
+          setSpinner($, `${displayName(turn.model)}: Responding`)
+          yield say(ev.text)
+        }
+        if (ev.tool) {
+          const added = addTool(tools, { kind: 'other', name: '', title: ev.tool })
+          if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+        }
         if (ev.result) {
           status = ev.result.ok ? 'ok' : `error: ${ev.result.error ?? 'unknown'}`
           conversation = ev.result.conversation || conversation
@@ -161,7 +224,7 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
   const done = !signal.aborted
   if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
-  return { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: done ? 'end_turn' : null, usage: null }, conversation, status, seconds }
+  return { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: done ? 'end_turn' : null, usage: null }, conversation, status, seconds, tools }
 }
 
 // The ACP path: a Node bridge (bridge/acp.mjs) runs `agy acp` for this turn, so agy's permission requests come here
@@ -171,6 +234,7 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
 async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSignal, turn: AgyTurn, images: { mediaType: string; data: string }[], allowed: Set<string>, claudeMode: string | undefined, request: string, earlier: string): AsyncGenerator<TurnStepChunk, AgyOutcome & { sent: boolean; error?: string; edits: EditLine[]; commands: string[] }> {
   const edits: EditLine[] = []
   const commands: string[] = []
+  const tools: ToolEntry[] = []
   const t0 = await $.clock.now()
   let answer = ''
   const say = (text: string): TurnStepChunk => {
@@ -207,28 +271,39 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
         else if (line.t === 'sent') {
           sent = true
           if (images.length) yield say(`(${images.length} screenshot${images.length > 1 ? 's' : ''} passed to agy)\n\n`)
-        } else if (line.t === 'text') yield say(String(line.text))
-        else if (line.t === 'tool') {
+        } else if (line.t === 'text') {
+          setSpinner($, `${displayName(turn.model)}: Responding`)
+          yield say(String(line.text))
+        } else if (line.t === 'tool') {
           if (line.kind === 'execute') commands.push(String(line.title))
-          // A call of the bridge's own claude tools gets its own line below (`› claude: …`).
-          if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) yield say(`\n› ${String(line.title)}\n`)
+          // A call of the bridge's own claude tools gets its own entry below (`claude: …`).
+          if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) {
+            const added = addTool(tools, { id: typeof line.id === 'string' ? line.id : undefined, kind: String(line.kind ?? 'other'), name: String(line.name ?? ''), title: String(line.title) })
+            if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+          }
         } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
         else if (line.t === 'permission') {
           const notes = gate.notes.length
           const allow = await permit($, line as PermissionLine, gate)
           const said = gate.notes.slice(notes)
-          for (const note of said) yield say(`${note}\n`)
-          if (!allow && !said.length) yield say('  ✗ denied\n')
+          const target = tools.at(-1)
+          if (target) {
+            for (const note of said) target.notes.push(note.trim())
+            if (!allow && !said.length) target.notes.push('✗ denied')
+          }
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
         } else if (line.t === 'mcp') {
           const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
           const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
-          yield say(`\n› ${what}\n`)
+          const added = addTool(tools, { kind: 'claude', name: call.tool, title: what })
+          if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
           const notes = gate.notes.length
           const result = await claudeTool($, call, gate)
           const said = gate.notes.slice(notes)
-          for (const note of said) yield say(`${note}\n`)
-          if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) yield say('  ✗ denied\n')
+          if (added) {
+            for (const note of said) added.notes.push(note.trim())
+            if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) added.notes.push('✗ denied')
+          }
           if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
         } else if (line.t === 'done') status = 'ok'
         else if (line.t === 'error') error = String(line.message)
@@ -244,7 +319,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   }
   if (signal.aborted) status = 'aborted'
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
-  const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands }
+  const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands, tools }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
   if (status === 'stopped') yield say('\n(stopped: the permission question was dismissed)')
   else if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
@@ -515,58 +590,68 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   t.used = true
   // A model named in the prompt (+carbon) answers without the rating, and its keyword does not go to agy.
   const forced = forcedGemini(t.text)
-  if (!forced) notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
-  const rated: { score?: number; note?: string } = forced ? {} : await rate($, t.text)
-  const pick = forced ?? agyModel(rated.score)
-  const text = forced ? withoutKeywords(t.text) : t.text
-  show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
-  const all = await $.session.messages()
-  const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
-  const rules = s.conversation ? undefined : rulesText(await readRules($))
-  if (!s.conversation) s.toolsSent = undefined
-  const tools = await toolsForAgy($, s)
-  const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
-  let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
-  let path = 'acp'
-  const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(text, history, undefined, [rules, tools.intro].filter(Boolean).join('\n\n') || undefined), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
-  if (bridged.sent || bridged.status === 'aborted') out = bridged
-  // Only the ACP path has the `claude` MCP server, so only a prompt sent there counts as agy having the list.
-  if (bridged.sent) s.toolsSent = tools.signature
-  else {
-    // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
-    path = `cli (bridge: ${bridged.error ?? bridged.status})`.slice(0, 160)
-    const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
-    out = yield* runAgy($, e, signal, {
-      ...base,
-      conversation: bridged.conversation ?? s.conversation,
-      prompt: agyPrompt(text, history, saved ? imageNote(saved.paths) : undefined, rules),
-      imagesPassed: saved !== undefined,
+  if (!forced) {
+    notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
+    setSpinner($, 'Hydrogen: Rating prompt')
+  }
+  try {
+    const rated: { score?: number; note?: string } = forced ? {} : await rate($, t.text)
+    const pick = forced ?? agyModel(rated.score)
+    const text = forced ? withoutKeywords(t.text) : t.text
+    show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
+    setSpinner($, `${displayName(pick.model)}: Thinking`)
+    const all = await $.session.messages()
+    const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
+    const rules = s.conversation ? undefined : rulesText(await readRules($))
+    if (!s.conversation) s.toolsSent = undefined
+    const tools = await toolsForAgy($, s)
+    const base = { model: pick.model, effort: pick.effort, id: pick.id, conversation: s.conversation, images: t.images.length }
+    let out: AgyOutcome & { error?: string; edits?: EditLine[]; commands?: string[] }
+    let path = 'acp'
+    const bridged = yield* runBridge($, e, signal, { ...base, prompt: agyPrompt(text, history, undefined, [rules, tools.intro].filter(Boolean).join('\n\n') || undefined), imagesPassed: true }, t.images, s.allowed, s.permissionMode, t.text, recentTurns(all.slice(0, t.before)))
+    if (bridged.sent || bridged.status === 'aborted') {
+      out = bridged
+      // Only the ACP path has the `claude` MCP server, so only a prompt sent there counts as agy having the list.
+      if (bridged.sent) s.toolsSent = tools.signature
+    } else {
+      // The bridge failed before the prompt went out: the stream-json path answers instead (no permission requests there).
+      path = `cli (bridge: ${bridged.error ?? bridged.status})`.slice(0, 160)
+      const saved = t.images.length ? await saveImages($, e.turnId, t.images) : undefined
+      out = yield* runAgy($, e, signal, {
+        ...base,
+        conversation: bridged.conversation ?? s.conversation,
+        prompt: agyPrompt(text, history, saved ? imageNote(saved.paths) : undefined, rules),
+        imagesPassed: saved !== undefined,
+      })
+      if (saved) await removeDir($, saved.dir)
+    }
+    recordTurnTools($, e.turnId, out.tools, out.result.answer)
+    // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
+    if (bridged.sent || path !== 'acp') {
+      const at = new Date(await $.clock.now()).toISOString()
+      const cwd = await $.session.cwd()
+      await pushUndo($, path === 'acp' ? { t: at, cwd, edits: out.edits ?? [], commands: out.commands ?? [] } : { t: at, cwd, edits: [], commands: [], untracked: true })
+    }
+    s.conversation = out.conversation ?? s.conversation
+    if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
+    s.last = { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }
+    show($, s.mode, s.last)
+    await record($, {
+      id: pick.id,
+      level: pick.level,
+      score: rated.score ?? null,
+      via: via === 'auto' ? 'auto (Claude gave no answer)' : 'on',
+      status: out.status,
+      seconds: out.seconds,
+      path,
+      ...(rated.note ? { note: rated.note } : {}),
+      ...(bridged.sent && tools.intro ? { toolsIntro: tools.intro.length } : {}),
+      ...(t.images.length ? { images: t.images.length } : {}),
     })
-    if (saved) await removeDir($, saved.dir)
+    return out.result
+  } finally {
+    setSpinner($, undefined)
   }
-  // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
-  if (bridged.sent || path !== 'acp') {
-    const at = new Date(await $.clock.now()).toISOString()
-    const cwd = await $.session.cwd()
-    await pushUndo($, path === 'acp' ? { t: at, cwd, edits: out.edits ?? [], commands: out.commands ?? [] } : { t: at, cwd, edits: [], commands: [], untracked: true })
-  }
-  s.conversation = out.conversation ?? s.conversation
-  if (out.status === 'ok') s.seen = t.before + 2 // the prompt and the answer agy just gave
-  s.last = { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }
-  show($, s.mode, s.last)
-  await record($, {
-    id: pick.id,
-    level: pick.level,
-    score: rated.score ?? null,
-    via: via === 'auto' ? 'auto (Claude gave no answer)' : 'on',
-    status: out.status,
-    seconds: out.seconds,
-    path,
-    ...(rated.note ? { note: rated.note } : {}),
-    ...(bridged.sent && tools.intro ? { toolsIntro: tools.intro.length } : {}),
-    ...(t.images.length ? { images: t.images.length } : {}),
-  })
-  return out.result
 }
 
 export const register: Register = on => {
@@ -575,6 +660,40 @@ export const register: Register = on => {
   // Every session starts in auto (user's choice 2026-12-04): Claude answers, agy takes over when Claude gives no answer.
   // No label is drawn until agy takes over or /agy changes the mode.
   const s: State = { mode: 'auto', downUntil: 0, seen: 0, allowed: new Set() }
+
+  // Live tool progress in Claude Code's own Spinner while agy is working.
+  on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
+    if (!liveSpinner) return next(e)
+    return next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } })
+  })
+
+  // Collapsible tool summary above agy's reply, matching Claude's folded tool groups.
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    if (!e.props.isFirstOfReply) return next(e)
+    const entry = findTurnTools(e.requestId, e.props.text)
+    if (!entry) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const isOpen = expandedTurns.has(entry.key)
+    const toggle = el(Button, {
+      key: `agy-tools-${entry.key}`,
+      label: `${isOpen ? '▾' : '▸'} ${entry.summary}`,
+      plain: true,
+      dimColor: true,
+      onPress: () => {
+        if (expandedTurns.has(entry.key)) expandedTurns.delete(entry.key)
+        else expandedTurns.add(entry.key)
+        $.ui.invalidate('ui.render')
+      },
+    })
+    const details = isOpen
+      ? el(
+          Box,
+          { flexDirection: 'column', paddingLeft: 2 },
+          ...entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `› ${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`)),
+        )
+      : null
+    return el(Box, { flexDirection: 'column' }, toggle, details, await next(e))
+  })
 
   // The label right of the prompt (terminal): a plain label joins the engine's dim modes; a styled one is drawn by us, in
   // the model's color, after the other modes (the same as auto-model-effort's).

@@ -4,6 +4,7 @@ import { bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOu
 
 test("updateLine keeps answer text and tool starts, drops the rest", () => {
   assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
+  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", id: "tc-1", title: "echo hi", kind: "execute", name: "run_command" });
   assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", title: "echo hi", kind: "execute", name: "run_command" });
   assert.equal(updateLine({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x" } }), undefined);
   assert.equal(updateLine({ sessionUpdate: "tool_call_update", status: "completed" }), undefined);

@@ -81,3 +81,26 @@ test("undo: the command and its reply", async () => {
   assert.match(text, /not undone: git commit/);
   assert.match(undoSummary({ ...turn, untracked: true }, []), /not recorded/);
 });
+
+test("tool formatting, hiding, summary and spinner label", async () => {
+  const { isHiddenTool, formatToolTitle, toolsSummary, spinnerToolLabel } = await import("../lib/text.mjs");
+  assert.equal(isHiddenTool({ name: "update_steps", title: "Run update_steps" }), true);
+  assert.equal(isHiddenTool({ name: "", title: "Run update_steps" }), true);
+  assert.equal(isHiddenTool({ name: "run_command", title: "git status" }), false);
+
+  assert.equal(formatToolTitle("File ../../../../../ProgramData/Windhawk/ModSource/local@windhawk.wh.cpp"), "File local@windhawk.wh.cpp");
+  assert.equal(formatToolTitle("File windhawk.wh.cpp"), "File windhawk.wh.cpp");
+  assert.equal(formatToolTitle("claude: mcp__6ef51e11-015a-4fc6-b90c-a9aaff51f72d__list_events"), "claude: list_events");
+
+  const summary = toolsSummary([
+    { kind: "execute", title: "git status", notes: [] },
+    { kind: "execute", title: "git push", notes: ["✓ auto mode (Hydrogen)"] },
+    { kind: "other", title: "File README.md", notes: [] },
+    { kind: "claude", title: "claude: send_message", notes: ["✗ blocked by auto mode (Haiku)"] },
+  ]);
+  assert.equal(summary, "2 commands · 1 file · 1 MCP call · 1 blocked");
+  assert.equal(toolsSummary([]), "");
+
+  assert.equal(spinnerToolLabel({ kind: "execute", title: "git status" }, 3, "Hydrogen"), "Hydrogen: Running git status (3 tools)");
+  assert.equal(spinnerToolLabel({ kind: "edit", title: "File ../../../a/b/c.txt" }, 1, "Neon"), "Neon: Editing File c.txt");
+});
