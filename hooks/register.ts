@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, DENY, agyMode, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -251,68 +251,98 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   // Set when the user dismisses a permission dialog (Esc): the turn stops there, the bridge and agy with it.
   const gate: Gate = { allowed, claudeMode, request, earlier, dismissed: false, notes: [] }
   try {
-    const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt: turn.prompt, images, mode: agyMode(claudeMode), turbo: turbo(claudeMode) }) })
-    pieces: for await (const piece of child) {
-      if (piece.stream === 'stderr') {
-        stderr = (stderr + piece.text).slice(-2000)
-        continue
-      }
-      const { lines, rest } = splitLines(buffer + piece.text)
-      buffer = rest
-      for (const text of lines) {
-        let line: { t?: string; [k: string]: unknown }
-        try {
-          line = JSON.parse(text)
-        } catch {
+    let prompt = turn.prompt
+    let roundImages = images
+    // agy ends its turn after an ask_question; the user answers in a dialog and the answers go back as the next prompt.
+    for (let round = 0; round < 4; round++) {
+      let followUp: string | undefined
+      buffer = ''
+      stderr = ''
+      error = undefined
+      status = 'no result'
+      const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/bridge/acp.mjs`], input: bridgeRequest({ conversation, model: turn.id, prompt, images: roundImages, mode: agyMode(claudeMode), turbo: turbo(claudeMode) }) })
+      pieces: for await (const piece of child) {
+        if (piece.stream === 'stderr') {
+          stderr = (stderr + piece.text).slice(-2000)
           continue
         }
-        if (line.t === 'ready') answers = { port: Number(line.port), token: String(line.token) }
-        else if (line.t === 'session') conversation = String(line.id)
-        else if (line.t === 'sent') {
-          sent = true
-          if (images.length) yield say(`(${images.length} screenshot${images.length > 1 ? 's' : ''} passed to agy)\n\n`)
-        } else if (line.t === 'text') {
-          setSpinner($, `${displayName(turn.model)}: Responding`)
-          yield say(String(line.text))
-        } else if (line.t === 'tool') {
-          if (line.kind === 'execute') commands.push(String(line.title))
-          // A call of the bridge's own claude tools gets its own entry below (`claude: …`).
-          if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) {
-            const added = addTool(tools, { id: typeof line.id === 'string' ? line.id : undefined, kind: String(line.kind ?? 'other'), name: String(line.name ?? ''), title: String(line.title) })
+        const { lines, rest } = splitLines(buffer + piece.text)
+        buffer = rest
+        for (const text of lines) {
+          let line: { t?: string; [k: string]: unknown }
+          try {
+            line = JSON.parse(text)
+          } catch {
+            continue
+          }
+          if (line.t === 'ready') answers = { port: Number(line.port), token: String(line.token) }
+          else if (line.t === 'session') conversation = String(line.id)
+          else if (line.t === 'sent') {
+            sent = true
+            if (roundImages.length) yield say(`(${roundImages.length} screenshot${roundImages.length > 1 ? 's' : ''} passed to agy)\n\n`)
+          } else if (line.t === 'text') {
+            // After an ask_question dialog the question agy wrote as text is not shown again.
+            if (!followUp) {
+              setSpinner($, `${displayName(turn.model)}: Responding`)
+              yield say(String(line.text))
+            }
+          } else if (line.t === 'tool') {
+            if (line.name === ASK_TOOL) {
+              // A question with 2-4 options each gets a dialog; any other shape stays as agy's own text.
+              const questions = (Array.isArray(line.questions) ? line.questions : []) as { question: string; options: string[]; multi: boolean }[]
+              if (questions.length && !followUp) {
+                try {
+                  const pairs: [string, string][] = []
+                  for (const q of questions) pairs.push([q.question, await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) })])
+                  followUp = answersPrompt(pairs)
+                } catch {
+                  // dismissed, or no one to ask (-p): agy's text version of the question stays
+                }
+              }
+              continue
+            }
+            if (line.kind === 'execute') commands.push(String(line.title))
+            // A call of the bridge's own claude tools gets its own entry below (`claude: …`).
+            if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) {
+              const added = addTool(tools, { id: typeof line.id === 'string' ? line.id : undefined, kind: String(line.kind ?? 'other'), name: String(line.name ?? ''), title: String(line.title) })
+              if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+            }
+          } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
+          else if (line.t === 'permission') {
+            const notes = gate.notes.length
+            const allow = await permit($, line as PermissionLine, gate)
+            const said = gate.notes.slice(notes)
+            const target = tools.at(-1)
+            if (target) {
+              for (const note of said) target.notes.push(note.trim())
+              if (!allow && !said.length) target.notes.push('✗ denied')
+            }
+            if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
+          } else if (line.t === 'mcp') {
+            const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
+            const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
+            const added = addTool(tools, { kind: 'claude', name: call.tool, title: what })
             if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
-          }
-        } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
-        else if (line.t === 'permission') {
-          const notes = gate.notes.length
-          const allow = await permit($, line as PermissionLine, gate)
-          const said = gate.notes.slice(notes)
-          const target = tools.at(-1)
-          if (target) {
-            for (const note of said) target.notes.push(note.trim())
-            if (!allow && !said.length) target.notes.push('✗ denied')
-          }
-          if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/answer`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: line.id, allow }) })
-        } else if (line.t === 'mcp') {
-          const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
-          const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
-          const added = addTool(tools, { kind: 'claude', name: call.tool, title: what })
-          if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
-          const notes = gate.notes.length
-          const result = await claudeTool($, call, gate)
-          const said = gate.notes.slice(notes)
-          if (added) {
-            for (const note of said) added.notes.push(note.trim())
-            if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) added.notes.push('✗ denied')
-          }
-          if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
-        } else if (line.t === 'done') status = 'ok'
-        else if (line.t === 'error') error = String(line.message)
-        // Leaving the loop kills the bridge; agy exits when its input closes.
-        if (gate.dismissed) break pieces
+            const notes = gate.notes.length
+            const result = await claudeTool($, call, gate)
+            const said = gate.notes.slice(notes)
+            if (added) {
+              for (const note of said) added.notes.push(note.trim())
+              if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) added.notes.push('✗ denied')
+            }
+            if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
+          } else if (line.t === 'done') status = 'ok'
+          else if (line.t === 'error') error = String(line.message)
+          // Leaving the loop kills the bridge; agy exits when its input closes.
+          if (gate.dismissed) break pieces
+        }
       }
+      if (gate.dismissed) status = 'stopped'
+      else if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
+      if (!followUp || status !== 'ok' || gate.dismissed) break
+      prompt = followUp
+      roundImages = []
     }
-    if (gate.dismissed) status = 'stopped'
-    else if (status !== 'ok') status = error ? `error: ${error}` : `bridge ended without an answer${stderr.trim() ? `: ${stderr.trim().slice(-200)}` : ''}`
   } catch (err) {
     status = `could not run: ${String(err).slice(0, 160)}`
     error = error ?? status

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
+import { answersPrompt, askQuestions, bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
 
 test("updateLine keeps answer text and tool starts, drops the rest", () => {
   assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
@@ -193,4 +193,16 @@ test("plainTurnText and recentTurns: a slash command reads as typed, reminders g
   assert.equal(plainTurnText("a <b> plain text"), "a <b> plain text");
   assert.equal(recentTurns([{ role: "user", text: wrapped }, { role: "assistant", text: "Göndereyim mi?" }]), "User: /agy on\nAgent: Göndereyim mi?");
   assert.equal(recentTurns([{ role: "user", text: "<system-reminder>x</system-reminder>" }]), "");
+});
+
+test("ask_question tool calls carry their questions; answers go back as a prompt", () => {
+  const args = { questions: [{ is_multi_select: false, options: ["a", "b"], question: "Which ID?" }, { is_multi_select: true, options: ["x", "y", "z"], question: "Which parts?" }] };
+  const line = updateLine({ sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", kind: "other", title: "Run ask_question", args });
+  assert.deepEqual(line.questions, [{ question: "Which ID?", options: ["a", "b"], multi: false }, { question: "Which parts?", options: ["x", "y", "z"], multi: true }]);
+  assert.deepEqual(askQuestions({ questions: [{ question: "Too many?", options: ["1", "2", "3", "4", "5"] }] }), []);
+  assert.deepEqual(askQuestions({ questions: [{ question: "One option?", options: ["1"] }] }), []);
+  assert.deepEqual(askQuestions(undefined), []);
+  assert.equal(updateLine({ sessionUpdate: "tool_call", name: "run_command", title: "ls", kind: "execute", args }).questions, undefined);
+  const prompt = answersPrompt([["Which ID?", "a"], ["Which parts?", "x,y"]]);
+  assert.ok(prompt.includes("- Which ID? → a\n- Which parts? → x,y\n"));
 });
