@@ -4,7 +4,7 @@
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { askRowLabel, chevron, splitAskLines, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
+import { askRowLabel, chevron, splitAskLines, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -213,12 +213,12 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
         if (!ev) continue
         if (ev.conversation) conversation = ev.conversation
         if (ev.text) {
-          setSpinner($, `${displayName(turn.model)}: Responding`)
+          setSpinner($, 'Responding')
           yield say(ev.text)
         }
         if (ev.tool) {
           const added = addTool(tools, { kind: 'other', name: '', title: ev.tool })
-          if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+          if (added) setSpinner($, spinnerToolLabel(added, tools.length))
         }
         if (ev.result) {
           status = ev.result.ok ? 'ok' : `error: ${ev.result.error ?? 'unknown'}`
@@ -297,7 +297,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           } else if (line.t === 'text') {
             // After an ask_question dialog the question agy wrote as text is not shown again.
             if (!followUp) {
-              setSpinner($, `${displayName(turn.model)}: Responding`)
+              setSpinner($, 'Responding')
               yield say(String(line.text))
             }
           } else if (line.t === 'tool') {
@@ -326,7 +326,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
             // A call of the bridge's own claude tools gets its own entry below (`claude: …`).
             if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) {
               const added = addTool(tools, { id: typeof line.id === 'string' ? line.id : undefined, kind: String(line.kind ?? 'other'), name: String(line.name ?? ''), title: String(line.title) })
-              if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+              if (added) setSpinner($, spinnerToolLabel(added, tools.length))
             }
           } else if (line.t === 'edit') edits.push(line as unknown as EditLine)
           else if (line.t === 'permission') {
@@ -343,7 +343,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
             const call = line as unknown as { id: number; tool: string; args: Record<string, unknown> }
             const what = call.tool === 'claude_tools' ? `claude tools${call.args?.query ? `: ${String(call.args.query)}` : ''}` : `claude: ${String(call.args?.name ?? '')}`
             const added = addTool(tools, { kind: 'claude', name: call.tool, title: what })
-            if (added) setSpinner($, spinnerToolLabel(added, tools.length, displayName(turn.model)))
+            if (added) setSpinner($, spinnerToolLabel(added, tools.length))
             const notes = gate.notes.length
             const result = await claudeTool($, call, gate)
             const said = gate.notes.slice(notes)
@@ -643,14 +643,14 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   const forced = forcedGemini(t.text)
   if (!forced) {
     notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
-    setSpinner($, 'Hydrogen: Rating prompt')
+    setSpinner($, 'Rating prompt')
   }
   try {
     const rated: { score?: number; note?: string } = forced ? {} : await rate($, t.text)
     const pick = forced ?? agyModel(rated.score)
     const text = forced ? withoutKeywords(t.text) : t.text
     show($, s.mode, { model: pick.model, effort: pick.effort, level: pick.level, score: rated.score }, true)
-    setSpinner($, `${displayName(pick.model)}: Thinking`)
+    setSpinner($, 'Thinking')
     const all = await $.session.messages()
     const history = historyText(all.slice(Math.min(s.seen, t.before), t.before))
     const rules = s.conversation ? undefined : rulesText(await readRules($))
@@ -740,14 +740,15 @@ export const register: Register = on => {
             $.ui.invalidate('ui.render')
           },
         }),
-        isOpen ? el(Box, { key: `${key}-body`, flexDirection: 'column', paddingLeft: 2 }, ...body()) : null,
+        // Claude's unfolded row: its content under it, not indented, at full strength.
+        isOpen ? el(Box, { key: `${key}-body`, flexDirection: 'column' }, ...body()) : null,
       )
     }
     const rows: (RenderElement | null)[] = []
     if (entry)
-      rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}`, dimColor: true }, `${formatToolTitle(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
+      rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}` }, `${toolRowText(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
-      rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q', dimColor: true }, ask.question), el(Text, { key: 'a', dimColor: true }, ask.answer ?? 'Skipped')])),
+      rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
     const body = split.asks.length ? (split.text ? await next({ ...e, props: { ...e.props, text: split.text } }) : null) : await next(e)
     // Claude separates each row, and the rows from the text, by one line.

@@ -83,14 +83,16 @@ test("undo: the command and its reply", async () => {
 });
 
 test("tool formatting, hiding, summary and spinner label", async () => {
-  const { isHiddenTool, formatToolTitle, toolsSummary, spinnerToolLabel, splitAskLines, askRowLabel, chevron } = await import("../lib/text.mjs");
+  const { isHiddenTool, formatToolTitle, toolsSummary, spinnerToolLabel, splitAskLines, askRowLabel, chevron, toolRowText } = await import("../lib/text.mjs");
   const split = splitAskLines("› Which color do you prefer? → Green\n› Which ID? → (skipped)\n\nYeşil rengini seçtiniz.");
   assert.deepEqual(split.asks, [{ question: "Which color do you prefer?", answer: "Green" }, { question: "Which ID?", answer: undefined }]);
   assert.equal(split.text, "Yeşil rengini seçtiniz.");
   assert.equal(splitAskLines("plain › text").text, "plain › text");
-  assert.equal(askRowLabel(split.asks[0]), "Asked “Which color do you prefer?” Answered");
-  assert.equal(askRowLabel(split.asks[1]), "Asked “Which ID?” Skipped");
+  assert.equal(askRowLabel(split.asks[0]), "Asked “Which color do you prefer?”  Answered");
+  assert.equal(askRowLabel(split.asks[1]), "Asked “Which ID?”  Skipped");
   assert.equal(chevron(false), "›");
+  assert.equal(toolRowText("File ../../a/README.md"), "Read README.md");
+  assert.equal(spinnerToolLabel({ kind: "read", title: "File README.md" }, 1), "Reading README.md");
   assert.equal(isHiddenTool({ name: "update_steps", title: "Run update_steps" }), true);
   assert.equal(isHiddenTool({ name: "", title: "Run update_steps" }), true);
   assert.equal(isHiddenTool({ name: "run_command", title: "git status" }), false);
@@ -111,5 +113,5 @@ test("tool formatting, hiding, summary and spinner label", async () => {
   assert.equal(toolsSummary([]), "");
 
   assert.equal(spinnerToolLabel({ kind: "execute", title: "git status" }, 3, "Hydrogen"), "Hydrogen: Running git status (3 tools)");
-  assert.equal(spinnerToolLabel({ kind: "edit", title: "File ../../../a/b/c.txt" }, 1, "Neon"), "Neon: Editing File c.txt");
+  assert.equal(spinnerToolLabel({ kind: "edit", title: "File ../../../a/b/c.txt" }, 1, "Neon"), "Neon: Editing c.txt");
 });
