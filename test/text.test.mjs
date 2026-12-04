@@ -91,6 +91,9 @@ test("tool formatting, hiding, summary and spinner label", async () => {
   assert.equal(askRowLabel(split.asks[0]), "Asked “Which color do you prefer?”  Answered");
   assert.equal(askRowLabel(split.asks[1]), "Asked “Which ID?”  Skipped");
   assert.equal(chevron(false), "›");
+  const { toolRowParts } = await import("../lib/text.mjs");
+  assert.deepEqual(toolRowParts({ kind: "other", title: "File ../../a/README.md" }), { verb: "Read", target: "README.md" });
+  assert.deepEqual(toolRowParts({ kind: "execute", title: "git status" }), { verb: "Ran", target: "git status" });
   assert.equal(toolRowText("File ../../a/README.md"), "Read README.md");
   assert.equal(spinnerToolLabel({ kind: "read", title: "File README.md" }, 1), "Reading README.md");
   assert.equal(isHiddenTool({ name: "update_steps", title: "Run update_steps" }), true);

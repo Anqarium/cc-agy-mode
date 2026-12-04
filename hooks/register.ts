@@ -4,7 +4,7 @@
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { askRowLabel, chevron, splitAskLines, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
+import { askRowLabel, chevron, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -726,27 +726,38 @@ export const register: Register = on => {
     const entry = e.props.isFirstOfReply ? findTurnTools(e.requestId, e.props.text) : undefined
     if (!entry && !split.asks.length) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const foldable = (key: string, label: string, body: () => RenderElement[]) => {
+    // A row as Claude draws its own: dim words, a target at full strength (a lone call's file or command), the chevron.
+    const foldable = (key: string, label: string, body: () => RenderElement[], target?: string) => {
       const isOpen = expandedTurns.has(key)
-      return el(Box, { key: `${key}-row`, flexDirection: 'column' },
-        el(Button, {
-          key,
-          label: `${label} ${chevron(isOpen)}`,
-          plain: true,
-          dimColor: true,
-          onPress: () => {
-            if (expandedTurns.has(key)) expandedTurns.delete(key)
-            else expandedTurns.add(key)
-            $.ui.invalidate('ui.render')
+      return el(Box, { key: `${key}-row`, flexDirection: 'column', gap: 1 },
+        el(
+          Button,
+          {
+            key,
+            plain: true,
+            onPress: () => {
+              if (expandedTurns.has(key)) expandedTurns.delete(key)
+              else expandedTurns.add(key)
+              $.ui.invalidate('ui.render')
+            },
           },
-        }),
+          el(Text, { dimColor: true }, target ? `${label}  ` : `${label} `),
+          ...(target ? [el(Text, {}, `${target} `)] : []),
+          el(Text, { dimColor: true }, chevron(isOpen)),
+        ),
         // Claude's unfolded row: its content under it, not indented, at full strength.
         isOpen ? el(Box, { key: `${key}-body`, flexDirection: 'column' }, ...body()) : null,
       )
     }
     const rows: (RenderElement | null)[] = []
-    if (entry)
-      rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => entry.tools.map((t, i) => el(Text, { key: `tool-${i}` }, `${toolRowText(t.title)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))))
+    const toolLines = (list: ToolEntry[], text: (t: ToolEntry) => string) =>
+      list.map((t, i) => el(Text, { key: `tool-${i}` }, `${text(t)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))
+    if (entry?.tools.length === 1) {
+      // A lone call is Claude's single tool row ("Read  README.md ›"), not a group.
+      const only = entry.tools[0]!
+      const { verb, target } = toolRowParts(only)
+      rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? toolLines([only], () => '') : []), target))
+    } else if (entry) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
