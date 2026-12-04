@@ -1,5 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { askReply } from "../lib/acp.mjs";
+
+test("askReply reads the desktop's Skip answer as no answer", () => {
+  assert.equal(askReply("[No preference]"), undefined);
+  assert.equal(askReply(" [No preference] "), undefined);
+  assert.equal(askReply("Green"), "Green");
+  assert.equal(askReply(undefined), undefined);
+});
+
 import { answersPrompt, askQuestions, bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
 
 test("updateLine keeps answer text and tool starts, drops the rest", () => {

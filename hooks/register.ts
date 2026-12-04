@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -310,7 +310,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
                 for (const q of questions) {
                   let reply: string | undefined
                   try {
-                    reply = await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) })
+                    reply = askReply(await $.ui.ask(q.question, { options: q.options, header: 'agy', ...(q.multi ? { multiSelect: true as const } : {}) }))
                   } catch {
                     if (signal.aborted) break pieces // Esc: the turn stops, the bridge and agy with it
                   }
