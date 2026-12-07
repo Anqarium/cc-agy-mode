@@ -233,7 +233,7 @@ async function* runAgy($: EngineInterface, e: TurnStepInput, signal: AbortSignal
   }
   if (signal.aborted) status = 'aborted'
   if (status !== 'ok' && status !== 'aborted') {
-    yield say(`\n\n⚠ agy ${status}${stderr.trim() ? `\n${stderr.trim().slice(-400)}` : ''}\nClaude was not asked. /agy off switches back to Claude.`)
+    yield say(`\n\n∷ agy ${status}${stderr.trim() ? `\n${stderr.trim().slice(-400)}` : ''}\nClaude was not asked. /agy off switches back to Claude.`)
   }
   const done = !signal.aborted
   if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
@@ -373,7 +373,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands, tools }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
   if (status === 'stopped') yield say('\n(stopped: the permission question was dismissed)')
-  else if (status !== 'ok' && status !== 'aborted') yield say(`\n\n⚠ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
+  else if (status !== 'ok' && status !== 'aborted') yield say(`\n\n∷ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
   const done = !signal.aborted
   if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
   return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
