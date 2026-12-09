@@ -33,6 +33,22 @@ let downTimer: Timer | undefined
 // Whether agy-mode answers prompts itself right now (the `active` state): only then is the label shared.
 let activeNow = false
 let liveSpinner: string | undefined
+// token-weather turned off in the settings (`enabledPlugins`). Its readings alone cannot tell: $.state lives for the
+// session, so the last readings stay after the plugin is turned off and the desktop label would never be drawn.
+let weatherOff = false
+
+async function readWeatherOff($: EngineInterface) {
+  try {
+    const plugins = (await $.settings.read({ key: 'enabledPlugins' })) as Record<string, unknown> | undefined
+    const flags = Object.entries(plugins ?? {}).filter(([id]) => id.startsWith('token-weather@')).map(([, on]) => on)
+    const off = flags.length > 0 && !flags.includes(true)
+    if (off === weatherOff) return
+    weatherOff = off
+    $.ui.invalidate('ui.render')
+  } catch (err) {
+    $.ui.log(`agy-mode: enabledPlugins was not read: ${String(err)}`)
+  }
+}
 
 type ToolEntry = { id?: string; kind: string; name: string; title: string; notes: string[] }
 type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string }
@@ -786,7 +802,7 @@ export const register: Register = on => {
     if (!text || e.surface !== 'desktop' || e.props.hasSurvey) return inner
     // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
     const { value: weather } = await $.state.get(weatherReadings)
-    if (Array.isArray(weather) && weather.length > 0) return inner
+    if (Array.isArray(weather) && weather.length > 0 && !weatherOff) return inner
     const { Box } = $.ui.resolve(e)
     const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
     return el(Box, { flexDirection: 'column' }, el(Box, { justifyContent: 'flex-end' }, right), inner)
@@ -808,6 +824,7 @@ export const register: Register = on => {
       description: 'agy-mode: answer prompts with Gemini through the Antigravity CLI (on, off, auto, undo, log, usage)',
       argumentHint: '[on|off|auto|undo|log|usage]',
     })
+    await readWeatherOff($)
     publishActive($, false)
     autoRules = undefined // read again this session: the user may have changed them
     return next(e)
@@ -849,6 +866,7 @@ export const register: Register = on => {
   // The typed prompt; a turn without one (a background agent's notification, a continuation) goes to Claude.
   on('turn.start', async ($, e, next) => {
     s.turn = undefined
+    await readWeatherOff($) // a plugin may have been turned off since the session started
     // Used once, and only for the same command: a skill expanded earlier never attaches to a later prompt.
     const skill = lastSkill
     lastSkill = undefined

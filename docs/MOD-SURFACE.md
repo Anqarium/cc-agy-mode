@@ -19,7 +19,7 @@ Purpose: the weekly local task "agy-mode sürüm takibi" reads THIS file instead
 - `$.model.classify(prompt, ['ALLOW','BLOCK'])` (Haiku; the auto-mode verdict for agy's asks).
 - `$.ui.ask` (permission dialog, agy's `ask_question`; rejects in `-p`), `$.prompt.suggest` (reply suggestion after agy's closing question).
 - `$.session.messages()` / `({ as: 'api' })` (history handoff, images, recent turns), `$.session.usage().rateLimits` (`resetsAt`, used %), `$.session.cwd`.
-- `$.http.fetch` (only to the bridge on 127.0.0.1), `$.fs.read/write/exists` (`/agy undo`), `$.store` (log, undo, learned tool argument keys; 4 MiB), `$.state` (publishes `agy-mode.active` for auto-model-effort), `$.command.register`, `$.ui.invalidate/resolve/log`, `$.clock.now/after`, `$.env.get`, `$.plugin.root`.
+- `$.http.fetch` (only to the bridge on 127.0.0.1), `$.fs.read/write/exists` (`/agy undo`), `$.store` (log, undo, learned tool argument keys; 4 MiB), `$.state` (publishes `agy-mode.active` for auto-model-effort), `$.settings.read({ key: 'enabledPlugins' })` (token-weather turned off: its stale readings must not hide the desktop label), `$.command.register`, `$.ui.invalidate/resolve/log`, `$.clock.now/after`, `$.env.get`, `$.plugin.root`.
 
 ### Claude Code internals the mod depends on
 
