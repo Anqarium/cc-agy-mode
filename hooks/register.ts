@@ -4,7 +4,7 @@
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { askRowLabel, bandRows, usageLine, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
+import { askRowLabel, bandRows, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -205,8 +205,7 @@ async function rate($: EngineInterface, text: string): Promise<{ score?: number;
 }
 
 type AgyTurn = { prompt: string; model: string; effort: string; id: string; conversation?: string; images: number; imagesPassed: boolean }
-// reply: agy's own answer text, without agy-mode's closing lines (for the reply guess).
-type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number; tools: ToolEntry[]; reply?: string }
+type AgyOutcome = { result: TurnStepResult; conversation?: string; status: string; seconds: number; tools: ToolEntry[] }
 
 // Answers the step with agy: its answer text is streamed as the step's text, while tool calls are collected for the
 // live Spinner and the collapsible summary above the reply. A failure is shown and never retried on Claude (Claude may
@@ -410,15 +409,11 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
   const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands, tools }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
-  const reply = answer
   if (status === 'stopped') yield say('\n(stopped: the permission question was dismissed)')
   else if (status !== 'ok' && status !== 'aborted') yield say(`\n\n∷ agy ${status}\nClaude was not asked. /agy off switches back to Claude.`)
   const done = !signal.aborted
-  // The band's context reading stays as the answer's last line (only when agy sent one).
-  const usage = done ? usageLine(liveBand?.usage) : ''
-  if (usage) yield say(usage)
   if (done) yield { kind: 'stop', stopReason: 'end_turn', usage: null }
-  return { ...outcome, reply, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
+  return { ...outcome, result: { ...outcome.result, answer, stopReason: done ? 'end_turn' : null } }
 }
 
 type PermissionLine = { id: number; kind: string; title: string; name?: string; command?: string; path?: string; args?: Record<string, unknown> }
@@ -719,7 +714,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
       if (saved) await removeDir($, saved.dir)
     }
     recordTurnTools($, e.turnId, out.tools, out.result.answer)
-    if (out.status === 'ok') void suggestReply($, out.reply ?? out.result.answer)
+    if (out.status === 'ok') void suggestReply($, out.result.answer)
     // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
     if (bridged.sent || path !== 'acp') {
       const at = new Date(await $.clock.now()).toISOString()
