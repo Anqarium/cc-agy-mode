@@ -105,6 +105,9 @@ test("a tool row gets its result when the call finishes, by id; an unfinished on
   assert.equal(toolOutcome(byId.r1), "✗ unfinished");
   assert.equal(toolOutcome(byId.c1), "✓", "a finished call keeps its result");
   assert.equal(toolOutcome({ notes: [], result: { ok: false } }), "✗ failed");
+  // a call auto mode allowed already carries its ✓
+  assert.equal(toolRowSuffix({ notes: ["✓ auto mode (Haiku)"], result: { ok: true } }), "  ✓ auto mode (Haiku)");
+  assert.equal(toolRowSuffix({ notes: ["✓ auto mode (Haiku)"], result: { ok: true, added: 2, removed: 0 } }), "  +2 −0 ✓ auto mode (Haiku)");
   assert.equal(toolsSummary(tools), "Read 1 file, ran 3 commands, edited 1 file, 1 denied, 1 failed, 1 unfinished");
 });
 
