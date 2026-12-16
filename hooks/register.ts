@@ -355,9 +355,10 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
               }
               continue
             }
-            if (line.kind === 'execute') commands.push(String(line.title))
-            // A call of the bridge's own claude tools gets its own entry below (`claude: …`).
-            if (!ownToolAsk({ kind: String(line.kind), name: String(line.name) })) {
+            // A call of the bridge's own claude tools gets its own entry below (`claude: …`), and is no command.
+            const own = ownToolAsk({ kind: String(line.kind), name: String(line.name), mcp: line.mcp })
+            if (line.kind === 'execute' && !own) commands.push(String(line.title))
+            if (!own) {
               const added = addTool(tools, { id: typeof line.id === 'string' ? line.id : undefined, kind: String(line.kind ?? 'other'), name: String(line.name ?? ''), title: String(line.title) })
               if (added) setSpinner($, spinnerToolLabel(added, tools.length))
             }

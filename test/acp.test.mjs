@@ -207,6 +207,19 @@ test("claude MCP tools: listing, own asks and the permission check", async () =>
   assert.equal(ownToolAsk({ kind: "other", name: "read_url_content", title: "Run mcp_claude_claude_tools" }), false);
   assert.equal(ownToolAsk({ kind: "execute", name: "mcp_claude_claude_tools", command: "rm -rf x" }), false);
   assert.deepEqual(claudeCheck({ kind: "claude", title: "mcp__x__y", args: { a: 1 } }), { tool: "mcp__x__y", input: { a: 1 } });
+  // agy's generic call_mcp_tool ask (kind "execute"): ours only for the claude server's own tools; shell commands are not
+  const mcpAsk = (server, tool, extra = {}) => permissionLine(7, { toolCall: { name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${tool}`, args: { ServerName: server, ToolName: tool, Arguments: {} }, ...extra } });
+  assert.deepEqual(mcpAsk("claude", "claude_tools").mcp, { server: "claude", tool: "claude_tools" });
+  assert.equal(ownToolAsk(mcpAsk("claude", "claude_tools")), true);
+  assert.equal(ownToolAsk(mcpAsk("claude", "claude_tool_call")), true);
+  assert.equal(ownToolAsk(mcpAsk("other", "claude_tools")), false, "another server");
+  assert.equal(ownToolAsk(mcpAsk("claude", "send_message")), false, "another tool");
+  assert.equal(ownToolAsk(permissionLine(8, { toolCall: { name: "run_command", kind: "execute", title: "MCP Tool claude_tools", rawInput: { CommandLine: "echo hi" } } })), false, "a shell command, whatever its title");
+  assert.equal(ownToolAsk({ ...mcpAsk("claude", "claude_tools"), command: "echo hi" }), false);
+  assert.equal(ownToolAsk({ ...mcpAsk("claude", "claude_tools"), kind: "edit" }), false);
+  assert.equal(ownToolAsk({ kind: "execute", name: "run_command", mcp: { server: "claude", tool: "claude_tools" } }), false, "only call_mcp_tool carries a target");
+  const [start] = acpEvents({ sessionUpdate: "tool_call", toolCallId: "m1", name: "call_mcp_tool", kind: "execute", title: "MCP Tool claude_tools", args: { ServerName: "claude", ToolName: "claude_tools" } });
+  assert.equal(ownToolAsk(start), true, "its tool start is skipped too");
   assert.equal(toolResultText({ result: "ok" }), "ok");
 });
 
