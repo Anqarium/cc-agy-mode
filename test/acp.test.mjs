@@ -10,7 +10,7 @@ test("askReply reads the desktop's Skip answer as no answer", () => {
 });
 
 import { acpEvents, answersPrompt, applyToolEvent, askQuestions, bandUpdate, bridgeRequest, claudeCheck, eventChunks, finishTools, lineDelta, permissionKey, permissionLine, permissionOutcome, promptBlocks, THINKING_INDEX } from "../lib/acp.mjs";
-import { bandRows, toolOutcome, toolRowSuffix, toolsSummary } from "../lib/text.mjs";
+import { bandRows, toolOutcome, toolRowSuffix, toolsSummary, usageLine } from "../lib/text.mjs";
 
 // Synthetic ACP updates, shaped as agy 1.5.x sends them (captured 2026-12-16 in a scratch folder; texts made up).
 const msg = (text) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
@@ -338,4 +338,16 @@ test("ask_question tool calls carry their questions; answers go back as a prompt
   assert.ok(prompt.includes("- Which ID? → a\n- Which parts? → x,y\n"));
   assert.ok(answersPrompt([["Which ID?", "a"], ["Which parts?", undefined]]).includes("- Which parts? → (not answered)"));
   assert.match(answersPrompt([["Which ID?", undefined]]), /^The user did not answer the questions\./);
+});
+
+test("the context reading is the answer's last line after the turn; none without a reading; the plan band is unchanged", () => {
+  let band = {};
+  for (const ev of SAMPLE.flatMap(acpEvents)) band = bandUpdate(band, ev);
+  assert.equal(usageLine(band.usage), "\n\n∷ agy context 13.6k / 1.0M tokens · 65.9k this turn");
+  assert.equal(usageLine({ used: 21000, size: 1048576 }), "\n\n∷ agy context 21.0k / 1.0M tokens");
+  assert.equal(usageLine(undefined), "", "no usage_update came");
+  assert.equal(usageLine({ used: 0, size: 1048576 }), "", "an empty context");
+  // the band still shows the plan rows live, and the same reading below them
+  assert.deepEqual(bandRows(band).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo", "agy context 13.6k / 1.0M tokens · 65.9k this turn"]);
+  assert.deepEqual(bandRows({ plan: band.plan }).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo"]);
 });
