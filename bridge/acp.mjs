@@ -7,7 +7,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { MCP_TOOLS, editLines, mcpInitialize, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
+import { MCP_TOOLS, acpEvents, editLines, mcpInitialize, permissionLine, permissionOutcome, promptBlocks } from "../lib/acp.mjs";
 
 const out = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 const fail = (message) => {
@@ -116,8 +116,8 @@ agy.stdout.on("data", async (d) => {
       pending.get(m.id)?.(m);
       pending.delete(m.id);
     } else if (m.method === "session/update") {
-      const line = updateLine(m.params?.update);
-      if (line) out(line);
+      // Layer 1: ACP updates become agy-mode's events; the mod turns them into Claude Code's output (layer 2).
+      for (const event of acpEvents(m.params?.update)) out(event);
       for (const edit of editLines(m.params?.update)) out(edit);
     } else if (m.method === "session/request_permission") {
       const id = ++permissions;

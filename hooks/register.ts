@@ -3,8 +3,8 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
-import { askRowLabel, chevron, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
+import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { askRowLabel, bandRows, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
 const LOG_KEY = 'decisions'
@@ -50,7 +50,12 @@ async function readWeatherOff($: EngineInterface) {
   }
 }
 
-type ToolEntry = { id?: string; kind: string; name: string; title: string; notes: string[] }
+// result: set when the call finished (lib/acp.mjs applyToolEvent), or marked unfinished at the turn's end (finishTools).
+type ToolResult = { ok: boolean; exitCode?: number; added?: number; removed?: number; unfinished?: boolean }
+type ToolEntry = { id?: string; kind: string; name: string; title: string; notes: string[]; result?: ToolResult }
+// The band above the prompt while agy answers: its plan and its usage (lib/acp.mjs bandUpdate).
+type Band = { plan?: { content: string; status: string }[]; usage?: { used: number; size?: number; turnTokens?: number } }
+let liveBand: Band | undefined
 type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string }
 
 const MAX_TOOL_TURNS = 100
@@ -58,6 +63,12 @@ const turnToolsList: TurnTools[] = []
 const byRequestId = new Map<string, TurnTools>()
 const matchedKeys = new Set<string>()
 const expandedTurns = new Set<string>()
+
+function setBand($: EngineInterface, band: Band | undefined) {
+  if (liveBand === band) return
+  liveBand = band
+  $.ui.invalidate('ui.render')
+}
 
 function setSpinner($: EngineInterface, text: string | undefined) {
   if (liveSpinner === text) return
@@ -310,13 +321,19 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           else if (line.t === 'sent') {
             sent = true
             if (roundImages.length) yield say(`(${roundImages.length} screenshot${roundImages.length > 1 ? 's' : ''} passed to agy)\n\n`)
-          } else if (line.t === 'text') {
-            // After an ask_question dialog the question agy wrote as text is not shown again.
+          } else if (line.t === 'message' || line.t === 'thought') {
+            // Layer 2 (lib/acp.mjs eventChunks): answer text and thinking chunks only, never a `tool` chunk. After an
+            // ask_question dialog the question agy wrote as text is not shown again.
             if (!followUp) {
-              setSpinner($, 'Responding')
-              yield say(String(line.text))
+              setSpinner($, line.t === 'message' ? 'Responding' : 'Thinking')
+              for (const chunk of eventChunks(line) as TurnStepChunk[]) {
+                if (chunk.kind === 'text') answer += chunk.text
+                yield chunk
+              }
             }
-          } else if (line.t === 'tool') {
+          } else if (line.t === 'tool-end') applyToolEvent(tools, line)
+          else if (line.t === 'plan' || line.t === 'usage') setBand($, bandUpdate(liveBand ?? {}, line) as Band)
+          else if (line.t === 'tool-start') {
             if (line.name === ASK_TOOL) {
               // A question with 2-4 options each gets a dialog; any other shape stays as agy's own text. As with Claude's
               // own AskUserQuestion: Skip leaves the question unanswered and agy goes on; Esc stops the turn.
@@ -366,6 +383,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
             if (added) {
               for (const note of said) added.notes.push(note.trim())
               if (!said.length && (result as { isError?: boolean }).isError && /did not allow/.test(JSON.stringify(result))) added.notes.push('✗ denied')
+              added.result = { ok: (result as { isError?: boolean }).isError !== true }
             }
             if (answers) await $.http.fetch(`http://127.0.0.1:${answers.port}/tool-result`, { method: 'POST', headers: { authorization: `Bearer ${answers.token}` }, body: JSON.stringify({ id: call.id, result }) })
           } else if (line.t === 'done') status = 'ok'
@@ -385,6 +403,8 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
     error = error ?? status
   }
   if (signal.aborted) status = 'aborted'
+  // A call that never finished (the turn stopped, failed or was cut short) keeps its row, marked unfinished.
+  finishTools(tools)
   const seconds = Math.round(((await $.clock.now()) - t0) / 1000)
   const outcome = { result: { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null } as TurnStepResult, conversation, status, seconds, sent, error, edits, commands, tools }
   if (!sent && status !== 'aborted') return outcome // the caller falls back
@@ -719,6 +739,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
     return out.result
   } finally {
     setSpinner($, undefined)
+    setBand($, undefined)
   }
 }
 
@@ -767,12 +788,14 @@ export const register: Register = on => {
     }
     const rows: (RenderElement | null)[] = []
     const toolLines = (list: ToolEntry[], text: (t: ToolEntry) => string) =>
-      list.map((t, i) => el(Text, { key: `tool-${i}` }, `${text(t)}${t.notes.length ? `  ${t.notes.join(' ')}` : ''}`))
+      list.map((t, i) => el(Text, { key: `tool-${i}` }, `${text(t)}${toolRowSuffix(t)}`))
     if (entry?.tools.length === 1) {
       // A lone call is Claude's single tool row ("Read  README.md ›"), not a group.
       const only = entry.tools[0]!
       const { verb, target } = toolRowParts(only)
-      rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? toolLines([only], () => '') : []), target))
+      // Its result mark stays in view on the row ("Edited  notes.txt ✓ +1 −1 ›"); notes unfold under it.
+      const mark = toolRowSuffix({ ...only, notes: [] }).trim()
+      rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? [el(Text, { key: 'notes' }, only.notes.join(' '))] : []), mark ? `${target} ${mark}` : target))
     } else if (entry) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
@@ -796,16 +819,27 @@ export const register: Register = on => {
 
   // The desktop app does not draw SessionMode: there the label goes right-aligned on a row above the prompt band, in the
   // model's color.
+  // While agy answers, its plan and usage go in a band of their own here too (on both surfaces), never in the answer.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const inner = await next(e)
+    if (e.props.hasSurvey) return inner
+    const { Box, Text } = $.ui.resolve(e)
+    const rows: RenderElement[] = []
     const text = notice ?? lasting
-    if (!text || e.surface !== 'desktop' || e.props.hasSurvey) return inner
-    // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
-    const { value: weather } = await $.state.get(weatherReadings)
-    if (Array.isArray(weather) && weather.length > 0 && !weatherOff) return inner
-    const { Box } = $.ui.resolve(e)
-    const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
-    return el(Box, { flexDirection: 'column' }, el(Box, { justifyContent: 'flex-end' }, right), inner)
+    if (text && e.surface === 'desktop') {
+      // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
+      const { value: weather } = await $.state.get(weatherReadings)
+      if (!(Array.isArray(weather) && weather.length > 0 && !weatherOff)) {
+        const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
+        rows.push(el(Box, { key: 'agy-label', justifyContent: 'flex-end' }, right))
+      }
+    }
+    const band = liveBand ? bandRows(liveBand, Math.max(1, Math.min(8, e.props.maxRows - 2))) : []
+    if (band.length) {
+      rows.push(el(Box, { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...band.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
+    }
+    if (!rows.length) return inner
+    return el(Box, { flexDirection: 'column' }, ...rows, inner)
   })
 
   // A `+hydrogen`/`+neon`/`+carbon` in the draft is painted in its model's color, only while agy would answer the

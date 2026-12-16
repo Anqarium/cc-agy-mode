@@ -9,15 +9,121 @@ test("askReply reads the desktop's Skip answer as no answer", () => {
   assert.equal(askReply(undefined), undefined);
 });
 
-import { answersPrompt, askQuestions, bridgeRequest, claudeCheck, permissionKey, permissionLine, permissionOutcome, promptBlocks, updateLine } from "../lib/acp.mjs";
+import { acpEvents, answersPrompt, applyToolEvent, askQuestions, bandUpdate, bridgeRequest, claudeCheck, eventChunks, finishTools, lineDelta, permissionKey, permissionLine, permissionOutcome, promptBlocks, THINKING_INDEX } from "../lib/acp.mjs";
+import { bandRows, toolOutcome, toolRowSuffix, toolsSummary } from "../lib/text.mjs";
 
-test("updateLine keeps answer text and tool starts, drops the rest", () => {
-  assert.deepEqual(updateLine({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Merhaba ığüşö" } }), { t: "text", text: "Merhaba ığüşö" });
-  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", id: "tc-1", title: "echo hi", kind: "execute", name: "run_command" });
-  assert.deepEqual(updateLine({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), { t: "tool", title: "echo hi", kind: "execute", name: "run_command" });
-  assert.equal(updateLine({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x" } }), undefined);
-  assert.equal(updateLine({ sessionUpdate: "tool_call_update", status: "completed" }), undefined);
-  assert.equal(updateLine(undefined), undefined);
+// Synthetic ACP updates, shaped as agy 1.5.x sends them (captured 2026-12-16 in a scratch folder; texts made up).
+const msg = (text) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const thought = (text) => ({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text } });
+const start = (id, name, kind, title, args) => ({ sessionUpdate: "tool_call", toolCallId: id, name, kind, title, status: "in_progress", ...(args ? { args } : {}) });
+const update = (id, status, more = {}) => ({ sessionUpdate: "tool_call_update", toolCallId: id, status, ...more });
+const SAMPLE = [
+  { sessionUpdate: "usage_update", used: 0, size: 1048576 },
+  thought("Plan first, then edit."),
+  start("p1", "update_steps", "other", "Run update_steps", { steps: [{ status: "in_progress", title: "Edit a.txt" }, { status: "pending", title: "Run echo" }] }),
+  update("p1", "completed"),
+  start("e1", "edit_file", "edit", "File a.txt"),
+  update("e1", "completed", { content: [{ type: "diff", path: "/C:/w/a.txt", oldText: "one\ntwo\nthree\n", newText: "one\n2\nthree\n" }] }),
+  msg("Edited a.txt."),
+  start("c1", "run_command", "execute", "echo hi"),
+  update("c1", "pending"),
+  update("c1", "completed", { rawOutput: { output: "hi", exit_code: 0 } }),
+  start("c2", "run_command", "execute", "exit 3"),
+  update("c2", "completed", { rawOutput: { output: "", exit_code: 3 } }),
+  start("c3", "run_command", "execute", "echo no"),
+  update("c3", "failed", { rawOutput: "user denied permission" }),
+  start("r1", "read_file", "read", "File b.txt"),
+  { sessionUpdate: "usage_update", used: 13557, size: 1048576, _meta: { antigravity: { turnUsage: { totalTokens: 65911 } } } },
+  { sessionUpdate: "plan", entries: [{ content: "Edit a.txt", status: "completed", priority: "high" }, { content: "Run echo", status: "in_progress", priority: "medium" }] },
+  msg(" Done."),
+];
+
+test("layer 1: ACP updates become events", () => {
+  assert.deepEqual(acpEvents(msg("Merhaba ığüşö")), [{ t: "message", text: "Merhaba ığüşö" }]);
+  assert.deepEqual(acpEvents(thought("hmm")), [{ t: "thought", text: "hmm" }]);
+  assert.deepEqual(acpEvents({ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "echo   hi", name: "run_command", kind: "execute" }), [{ t: "tool-start", id: "tc-1", title: "echo hi", kind: "execute", name: "run_command" }]);
+  assert.deepEqual(acpEvents({ sessionUpdate: "tool_call", title: "echo   hi", name: "run_command", kind: "execute" }), [{ t: "tool-start", title: "echo hi", kind: "execute", name: "run_command" }]);
+  assert.deepEqual(acpEvents(update("c1", "pending")), [{ t: "tool-update", id: "c1", status: "pending" }]);
+  assert.deepEqual(acpEvents(update("c1", "completed", { rawOutput: { exit_code: 0 } })), [{ t: "tool-end", id: "c1", ok: true, exitCode: 0 }]);
+  assert.deepEqual(acpEvents(update("c2", "completed", { rawOutput: { exit_code: 3 } })), [{ t: "tool-end", id: "c2", ok: false, exitCode: 3 }]);
+  assert.deepEqual(acpEvents(update("c3", "failed", { rawOutput: "denied" })), [{ t: "tool-end", id: "c3", ok: false }]);
+  assert.deepEqual(acpEvents(SAMPLE[5]), [{ t: "tool-end", id: "e1", ok: true, added: 1, removed: 1 }]);
+  // agy's update_steps tool and ACP's own plan update are both a plan
+  assert.deepEqual(acpEvents(SAMPLE[2])[1], { t: "plan", entries: [{ content: "Edit a.txt", status: "in_progress" }, { content: "Run echo", status: "pending" }] });
+  assert.deepEqual(acpEvents(SAMPLE[16]), [{ t: "plan", entries: [{ content: "Edit a.txt", status: "completed" }, { content: "Run echo", status: "in_progress" }] }]);
+  assert.deepEqual(acpEvents(SAMPLE[15]), [{ t: "usage", used: 13557, size: 1048576, turnTokens: 65911 }]);
+  assert.deepEqual(acpEvents({ sessionUpdate: "tool_call_update", status: "completed" }), []);
+  assert.deepEqual(acpEvents({ sessionUpdate: "available_commands_update", availableCommands: [] }), []);
+  assert.deepEqual(acpEvents(msg("")), []);
+  assert.deepEqual(acpEvents(undefined), []);
+});
+
+test("lineDelta counts changed lines without a full diff", () => {
+  assert.deepEqual(lineDelta("a\nb\nc\n", "a\nB\nc\n"), { added: 1, removed: 1 });
+  assert.deepEqual(lineDelta(undefined, "x\ny\n"), { added: 2, removed: 0 });
+  assert.deepEqual(lineDelta("a\nb\n", "a\nb\nc\nd"), { added: 2, removed: 0 });
+  assert.deepEqual(lineDelta("a\r\nb\r\n", "a\r\nb\r\n"), { added: 0, removed: 0 });
+  assert.deepEqual(lineDelta("x\nx\n", "x\n"), { added: 0, removed: 1 });
+});
+
+test("layer 2: thinking is a thinking chunk of its own block, text stays in block 0", () => {
+  assert.deepEqual(eventChunks({ t: "thought", text: "hmm" }), [{ kind: "thinking", index: THINKING_INDEX, text: "hmm" }]);
+  assert.notEqual(THINKING_INDEX, 0);
+  assert.deepEqual(eventChunks({ t: "message", text: "Hi" }), [{ kind: "text", index: 0, text: "Hi" }]);
+  assert.deepEqual(eventChunks({ t: "thought", text: "" }), []);
+});
+
+test("layer 2 never yields a tool chunk: agy already ran the tool, Claude Code would run it again", async () => {
+  const chunks = SAMPLE.flatMap(acpEvents).flatMap(eventChunks);
+  assert.ok(chunks.length > 0);
+  assert.equal(chunks.filter((c) => c.kind === "tool" || c.kind === "input").length, 0);
+  assert.deepEqual([...new Set(chunks.map((c) => c.kind))].sort(), ["text", "thinking"]);
+  // the answer text is only the message text, thinking not mixed in
+  assert.equal(chunks.filter((c) => c.kind === "text").map((c) => c.text).join(""), "Edited a.txt. Done.");
+  // a second lock on the mod itself: it never builds a tool chunk by hand
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../hooks/register.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /kind:\s*['"](tool|input)['"]/);
+});
+
+test("a tool row gets its result when the call finishes, by id; an unfinished one is marked", () => {
+  const tools = [];
+  for (const ev of SAMPLE.flatMap(acpEvents)) {
+    if (ev.t === "tool-start" && ev.name !== "update_steps") tools.push({ id: ev.id, kind: ev.kind, name: ev.name, title: ev.title, notes: [] });
+    applyToolEvent(tools, ev);
+  }
+  tools.find((t) => t.id === "c3").notes.push("✗ denied");
+  const byId = Object.fromEntries(tools.map((t) => [t.id, t]));
+  assert.equal(toolOutcome(byId.e1), "✓ +1 −1");
+  assert.equal(toolOutcome(byId.c1), "✓");
+  assert.equal(toolOutcome(byId.c2), "✗ exit 3");
+  assert.equal(toolOutcome(byId.c3), "", "a denied call is not marked twice");
+  assert.equal(toolRowSuffix(byId.c3), "  ✗ denied");
+  assert.equal(byId.r1.result, undefined, "read_file never finished");
+  assert.equal(applyToolEvent(tools, { t: "tool-end", id: "nope", ok: true }), undefined);
+  finishTools(tools);
+  assert.equal(toolOutcome(byId.r1), "✗ unfinished");
+  assert.equal(toolOutcome(byId.c1), "✓", "a finished call keeps its result");
+  assert.equal(toolOutcome({ notes: [], result: { ok: false } }), "✗ failed");
+  assert.equal(toolsSummary(tools), "Read 1 file, ran 3 commands, edited 1 file, 1 denied, 1 failed, 1 unfinished");
+});
+
+test("plan and usage go to the band, not to the answer", () => {
+  let band = {};
+  for (const ev of SAMPLE.flatMap(acpEvents)) band = bandUpdate(band, ev);
+  assert.deepEqual(band, { plan: [{ content: "Edit a.txt", status: "completed" }, { content: "Run echo", status: "in_progress" }], usage: { used: 13557, size: 1048576, turnTokens: 65911 } });
+  assert.deepEqual(bandRows(band), [
+    { text: "☒ Edit a.txt", dimColor: true, strikethrough: true },
+    { text: "☐ Run echo", bold: true },
+    { text: "agy context 13.6k / 1.0M tokens · 65.9k this turn", dimColor: true },
+  ]);
+  for (const ev of [{ t: "plan", entries: [] }, { t: "usage", used: 5 }]) assert.deepEqual(eventChunks(ev), []);
+  assert.deepEqual(bandRows({}), []);
+  assert.deepEqual(bandRows({ usage: { used: 0, size: 10 } }), [], "an empty context shows nothing");
+  // a long plan keeps the open steps in view
+  const long = { plan: Array.from({ length: 12 }, (_, i) => ({ content: `step ${i}`, status: i < 9 ? "completed" : "pending" })) };
+  const rows = bandRows(long, 4);
+  assert.deepEqual(rows.map((r) => r.text), ["☒ step 8", "☐ step 9", "☐ step 10", "☐ step 11", "… 8 more"]);
 });
 
 test("permissionLine reads agy's command and file fields", () => {
@@ -206,12 +312,12 @@ test("plainTurnText and recentTurns: a slash command reads as typed, reminders g
 
 test("ask_question tool calls carry their questions; answers go back as a prompt", () => {
   const args = { questions: [{ is_multi_select: false, options: ["a", "b"], question: "Which ID?" }, { is_multi_select: true, options: ["x", "y", "z"], question: "Which parts?" }] };
-  const line = updateLine({ sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", kind: "other", title: "Run ask_question", args });
+  const [line] = acpEvents({ sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", kind: "other", title: "Run ask_question", args });
   assert.deepEqual(line.questions, [{ question: "Which ID?", options: ["a", "b"], multi: false }, { question: "Which parts?", options: ["x", "y", "z"], multi: true }]);
   assert.deepEqual(askQuestions({ questions: [{ question: "Too many?", options: ["1", "2", "3", "4", "5"] }] }), []);
   assert.deepEqual(askQuestions({ questions: [{ question: "One option?", options: ["1"] }] }), []);
   assert.deepEqual(askQuestions(undefined), []);
-  assert.equal(updateLine({ sessionUpdate: "tool_call", name: "run_command", title: "ls", kind: "execute", args }).questions, undefined);
+  assert.equal(acpEvents({ sessionUpdate: "tool_call", name: "run_command", title: "ls", kind: "execute", args })[0].questions, undefined);
   const prompt = answersPrompt([["Which ID?", "a"], ["Which parts?", "x,y"]]);
   assert.ok(prompt.includes("- Which ID? → a\n- Which parts? → x,y\n"));
   assert.ok(answersPrompt([["Which ID?", "a"], ["Which parts?", undefined]]).includes("- Which parts? → (not answered)"));
