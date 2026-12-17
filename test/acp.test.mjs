@@ -118,7 +118,7 @@ test("plan and usage go to the band, not to the answer", () => {
   assert.deepEqual(bandRows(band), [
     { text: "☒ Edit a.txt", dimColor: true, strikethrough: true },
     { text: "☐ Run echo", bold: true },
-    { text: "agy context 13.6k / 1.0M tokens · 65.9k this turn", dimColor: true },
+    { text: "context 13.6k / 1.0M tokens · 65.9k this turn", dimColor: true },
   ]);
   for (const ev of [{ t: "plan", entries: [] }, { t: "usage", used: 5 }]) assert.deepEqual(eventChunks(ev), []);
   assert.deepEqual(bandRows({}), []);
@@ -344,12 +344,12 @@ test("the context reading stays in the live band only, never in the answer; the 
   let band = {};
   for (const ev of SAMPLE.flatMap(acpEvents)) band = bandUpdate(band, ev);
   const answer = SAMPLE.flatMap(acpEvents).flatMap(eventChunks).map((c) => c.text).join("");
-  assert.doesNotMatch(answer, /agy context/);
+  assert.doesNotMatch(answer, /context \d/);
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../hooks/register.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /usageLine|say\([^)]*usage/, "no lasting context line at the turn's end");
   // the band still shows the plan rows live, and the reading below them
-  assert.deepEqual(bandRows(band).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo", "agy context 13.6k / 1.0M tokens · 65.9k this turn"]);
+  assert.deepEqual(bandRows(band).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo", "context 13.6k / 1.0M tokens · 65.9k this turn"]);
   assert.deepEqual(bandRows({ plan: band.plan }).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo"]);
   assert.equal(usageText(undefined), undefined);
 });
