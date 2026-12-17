@@ -827,15 +827,19 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const rows: RenderElement[] = []
     const text = notice ?? lasting
+    const band = liveBand ? bandRows(liveBand, Math.max(1, Math.min(8, e.props.maxRows - 2))) : []
     if (text && e.surface === 'desktop') {
       // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
       const { value: weather } = await $.state.get(weatherReadings)
       if (!(Array.isArray(weather) && weather.length > 0 && !weatherOff)) {
+        // The usage row (always the band's last) shares the label's line: usage left, model label right.
+        const last = band[band.length - 1]
+        const usage = last && last.text.startsWith('agy context') ? band.pop() : undefined
+        const left = usage ? el(Text, { key: 'agy-usage', dimColor: true, wrap: 'truncate-end' }, usage.text) : undefined
         const right = el(Box, { paddingX: 1, flexDirection: 'column', alignItems: 'flex-end' }, labelText($, e, text))
-        rows.push(el(Box, { key: 'agy-label', justifyContent: 'flex-end' }, right))
+        rows.push(el(Box, { key: 'agy-label', justifyContent: usage ? 'space-between' : 'flex-end', paddingLeft: usage ? 1 : 0 }, left, right))
       }
     }
-    const band = liveBand ? bandRows(liveBand, Math.max(1, Math.min(8, e.props.maxRows - 2))) : []
     if (band.length) {
       rows.push(el(Box, { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...band.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
     }
