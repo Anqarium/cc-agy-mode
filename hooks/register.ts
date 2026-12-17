@@ -471,6 +471,7 @@ async function undoLast($: EngineInterface): Promise<string> {
   const at = turns.map(t => t.cwd === cwd).lastIndexOf(true)
   if (at < 0) return undoSummary(undefined, [])
   const [turn] = turns.splice(at, 1)
+  if (!turn) return undoSummary(undefined, [])
   await $.store.set(UNDO_KEY, turns)
   const results: { path: string; action: string; why?: string }[] = []
   for (const edit of [...turn.edits].reverse()) {
