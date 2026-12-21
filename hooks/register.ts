@@ -56,13 +56,21 @@ type ToolEntry = { id?: string; kind: string; name: string; title: string; notes
 // The band above the prompt while agy answers: its plan and its usage (lib/acp.mjs bandUpdate).
 type Band = { plan?: { content: string; status: string }[]; usage?: { used: number; size?: number; turnTokens?: number } }
 let liveBand: Band | undefined
-type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string }
+type PlanItem = { content: string; status: string }
+type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string; plan?: PlanItem[] }
 
 const MAX_TOOL_TURNS = 100
 const turnToolsList: TurnTools[] = []
 const byRequestId = new Map<string, TurnTools>()
 const matchedKeys = new Set<string>()
 const expandedTurns = new Set<string>()
+
+// A plan row as the desktop's own task list draws it: ✔ done (dim), ◯ in progress, ◌ pending.
+function cardRow(r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }) {
+  return r.text.startsWith('☒ ') ? { ...r, text: `✔ ${r.text.slice(2)}`, strikethrough: false }
+    : r.text.startsWith('☐ ') ? { ...r, text: `${r.bold ? '◯' : '◌'} ${r.text.slice(2)}`, bold: false }
+      : r
+}
 
 function setBand($: EngineInterface, band: Band | undefined) {
   if (liveBand === band) return
@@ -90,12 +98,11 @@ function addTool(list: ToolEntry[], item: { id?: string; kind: string; name: str
   return entry
 }
 
-function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], answer: string) {
-  if (!tools.length) return
-  const summary = toolsSummary(tools)
-  if (!summary) return
+function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], answer: string, plan?: PlanItem[]) {
+  const summary = tools.length ? toolsSummary(tools) : ''
+  if (!summary && !plan?.length) return
   const answerHead = answer.trim().slice(0, 120)
-  turnToolsList.push({ key, tools, summary, answerHead })
+  turnToolsList.push({ key, tools: summary ? tools : [], summary, answerHead, ...(plan?.length ? { plan } : {}) })
   if (turnToolsList.length > MAX_TOOL_TURNS) turnToolsList.shift()
   $.ui.invalidate('ui.render')
 }
@@ -714,7 +721,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
       })
       if (saved) await removeDir($, saved.dir)
     }
-    recordTurnTools($, e.turnId, out.tools, out.result.answer)
+    recordTurnTools($, e.turnId, out.tools, out.result.answer, liveBand?.plan)
     if (out.status === 'ok') void suggestReply($, out.result.answer)
     // For /agy undo: what this turn changed (the stream-json fallback reports no edits, so its turn is marked untracked).
     if (bridged.sent || path !== 'acp') {
@@ -764,6 +771,7 @@ export const register: Register = on => {
     const split = splitAskLines(e.props.text)
     const entry = e.props.isFirstOfReply ? findTurnTools(e.requestId, e.props.text) : undefined
     if (!entry && !split.asks.length) return next(e)
+    const surface = e.surface
     const { Box, Text, Button } = $.ui.resolve(e)
     // A row as Claude draws its own: dim words, a target at full strength (a lone call's file or command), the chevron.
     const foldable = (key: string, label: string, body: () => RenderElement[], target?: string) => {
@@ -798,7 +806,14 @@ export const register: Register = on => {
       // Its result mark stays in view on the row ("Edited  notes.txt ✓ +1 −1 ›"); notes unfold under it.
       const mark = toolRowSuffix({ ...only, notes: [] }).trim()
       rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? [el(Text, { key: 'notes' }, only.notes.join(' '))] : []), mark ? `${target} ${mark}` : target))
-    } else if (entry) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
+    } else if (entry?.tools.length) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
+    // agy's finished plan, in the chat as Claude's own task list is: a card on the desktop, ☒/☐ rows in the terminal.
+    if (entry?.plan?.length) {
+      const card = surface === 'desktop'
+      const planRows = bandRows({ plan: entry.plan }, 12).map(r => (card ? cardRow(r) : r))
+      rows.push(el(Box, card ? { key: `agy-plan-${entry.key}`, flexDirection: 'column', paddingX: 1, borderStyle: 'round', borderDimColor: true } : { key: `agy-plan-${entry.key}`, flexDirection: 'column' },
+        ...planRows.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `p${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
+    }
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
@@ -845,11 +860,7 @@ export const register: Register = on => {
       // Desktop: the plan is a rounded card like the desktop's own task list (✔ done dim, ◯ in progress, ◌ pending);
       // the terminal keeps Claude's ☒/☐ rows.
       const card = e.surface === 'desktop'
-      const glyph = (r: { text: string; bold?: boolean }) =>
-        r.text.startsWith('☒ ') ? { ...r, text: `✔ ${r.text.slice(2)}`, strikethrough: false }
-          : r.text.startsWith('☐ ') ? { ...r, text: `${r.bold ? '◯' : '◌'} ${r.text.slice(2)}`, bold: false }
-            : r
-      const shown = card ? band.map(glyph) : band
+      const shown = card ? band.map(cardRow) : band
       rows.push(el(Box, card ? { key: 'agy-band', flexDirection: 'column', paddingX: 1, marginX: 1, borderStyle: 'round', borderDimColor: true } : { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...shown.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
     }
     if (!rows.length) return inner
