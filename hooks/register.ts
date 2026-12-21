@@ -72,6 +72,15 @@ function cardRow(r: { text: string; bold?: boolean; dimColor?: boolean; striketh
       : r
 }
 
+// agy's plan as Claude's own task list sits in the chat: a rounded card on the desktop, ☒/☐ rows in the terminal.
+function planCard($: EngineInterface, e: { surface?: string }, plan: PlanItem[], key: string) {
+  const { Box, Text } = $.ui.resolve(e as never)
+  const card = e.surface === 'desktop'
+  const rows = bandRows({ plan }, 12).map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }) => (card ? cardRow(r) : r))
+  return el(Box, card ? { key, flexDirection: 'column', paddingX: 1, borderStyle: 'round', borderDimColor: true } : { key, flexDirection: 'column' },
+    ...rows.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `p${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text)))
+}
+
 function setBand($: EngineInterface, band: Band | undefined) {
   if (liveBand === band) return
   liveBand = band
@@ -761,8 +770,11 @@ export const register: Register = on => {
 
   // Live tool progress in Claude Code's own Spinner while agy is working.
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
-    if (!liveSpinner) return next(e)
-    return next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } })
+    const plan = liveBand?.plan
+    const inner = liveSpinner ? await next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } }) : await next(e)
+    if (!plan?.length) return inner
+    const { Box } = $.ui.resolve(e)
+    return el(Box, { flexDirection: 'column', gap: 1 }, planCard($, e, plan, 'agy-live-plan'), inner)
   })
 
   // agy's reply drawn as Claude draws its own: the folded tool group above it ("Ran 2 commands ›") and each answered
@@ -808,12 +820,7 @@ export const register: Register = on => {
       rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? [el(Text, { key: 'notes' }, only.notes.join(' '))] : []), mark ? `${target} ${mark}` : target))
     } else if (entry?.tools.length) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
     // agy's finished plan, in the chat as Claude's own task list is: a card on the desktop, ☒/☐ rows in the terminal.
-    if (entry?.plan?.length) {
-      const card = surface === 'desktop'
-      const planRows = bandRows({ plan: entry.plan }, 12).map(r => (card ? cardRow(r) : r))
-      rows.push(el(Box, card ? { key: `agy-plan-${entry.key}`, flexDirection: 'column', paddingX: 1, borderStyle: 'round', borderDimColor: true } : { key: `agy-plan-${entry.key}`, flexDirection: 'column' },
-        ...planRows.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `p${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
-    }
+    if (entry?.plan?.length) rows.push(planCard($, e, entry.plan, `agy-plan-${entry.key}`))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
@@ -843,7 +850,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const rows: RenderElement[] = []
     const text = notice ?? lasting
-    const band = liveBand ? bandRows(liveBand, Math.max(1, Math.min(8, e.props.maxRows - 2))) : []
+    const band = liveBand ? bandRows({ usage: liveBand.usage }) : [] // the plan itself is drawn in the chat (Spinner)
     if (text && e.surface === 'desktop') {
       // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
       const { value: weather } = await $.state.get(weatherReadings)
@@ -857,11 +864,7 @@ export const register: Register = on => {
       }
     }
     if (band.length) {
-      // Desktop: the plan is a rounded card like the desktop's own task list (✔ done dim, ◯ in progress, ◌ pending);
-      // the terminal keeps Claude's ☒/☐ rows.
-      const card = e.surface === 'desktop'
-      const shown = card ? band.map(cardRow) : band
-      rows.push(el(Box, card ? { key: 'agy-band', flexDirection: 'column', paddingX: 1, marginX: 1, borderStyle: 'round', borderDimColor: true } : { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...shown.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
+      rows.push(el(Box, { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...band.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
     }
     if (!rows.length) return inner
     return el(Box, { flexDirection: 'column' }, ...rows, inner)
