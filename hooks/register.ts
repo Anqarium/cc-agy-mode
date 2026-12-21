@@ -56,6 +56,7 @@ type ToolEntry = { id?: string; kind: string; name: string; title: string; notes
 // The band above the prompt while agy answers: its plan and its usage (lib/acp.mjs bandUpdate).
 type Band = { plan?: { content: string; status: string }[]; usage?: { used: number; size?: number; turnTokens?: number } }
 let liveBand: Band | undefined
+const PLAN_SEED = '\u200b'
 type PlanItem = { content: string; status: string }
 type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string; plan?: PlanItem[] }
 
@@ -110,7 +111,7 @@ function addTool(list: ToolEntry[], item: { id?: string; kind: string; name: str
 function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], answer: string, plan?: PlanItem[]) {
   const summary = tools.length ? toolsSummary(tools) : ''
   if (!summary && !plan?.length) return
-  const answerHead = answer.trim().slice(0, 120)
+  const answerHead = answer.replace(/^\u200b+/, '').trim().slice(0, 120)
   turnToolsList.push({ key, tools: summary ? tools : [], summary, answerHead, ...(plan?.length ? { plan } : {}) })
   if (turnToolsList.length > MAX_TOOL_TURNS) turnToolsList.shift()
   $.ui.invalidate('ui.render')
@@ -119,7 +120,7 @@ function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], an
 function findTurnTools(requestId: string, text: string): TurnTools | undefined {
   const cached = byRequestId.get(requestId)
   if (cached) return cached
-  const trimmed = text.trim()
+  const trimmed = text.replace(/^\u200b+/, '').trim()
   for (let i = turnToolsList.length - 1; i >= 0; i--) {
     const candidate = turnToolsList[i]!
     if (matchedKeys.has(candidate.key)) continue
@@ -305,6 +306,7 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let stderr = ''
   let buffer = ''
   let answers: { port: number; token: string } | undefined
+  let planSeeded = false
   // Set when the user dismisses a permission dialog (Esc): the turn stops there, the bridge and agy with it.
   const gate: Gate = { allowed, claudeMode, request, earlier, dismissed: false, notes: [] }
   try {
@@ -348,7 +350,15 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
               }
             }
           } else if (line.t === 'tool-end') applyToolEvent(tools, line)
-          else if (line.t === 'plan' || line.t === 'usage') setBand($, bandUpdate(liveBand ?? {}, line) as Band)
+          else if (line.t === 'plan' || line.t === 'usage') {
+            setBand($, bandUpdate(liveBand ?? {}, line) as Band)
+            // The plan is drawn in the answer message (a live task card), which exists once the turn has text: until the
+            // answer starts, a zero-width space opens it (AssistantMessage hides it, findTurnTools ignores it).
+            if (line.t === 'plan' && !answer && !planSeeded && !followUp) {
+              planSeeded = true
+              yield say(PLAN_SEED)
+            }
+          }
           else if (line.t === 'tool-start') {
             if (line.name === ASK_TOOL) {
               // A question with 2-4 options each gets a dialog; any other shape stays as agy's own text. As with Claude's
@@ -770,11 +780,8 @@ export const register: Register = on => {
 
   // Live tool progress in Claude Code's own Spinner while agy is working.
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
-    const plan = liveBand?.plan
-    const inner = liveSpinner ? await next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } }) : await next(e)
-    if (!plan?.length) return inner
-    const { Box } = $.ui.resolve(e)
-    return el(Box, { flexDirection: 'column', gap: 1 }, planCard($, e, plan, 'agy-live-plan'), inner)
+    if (!liveSpinner) return next(e)
+    return next({ ...e, props: { ...e.props, word: liveSpinner, message: liveSpinner } })
   })
 
   // agy's reply drawn as Claude draws its own: the folded tool group above it ("Ran 2 commands ›") and each answered
@@ -782,8 +789,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const split = splitAskLines(e.props.text)
     const entry = e.props.isFirstOfReply ? findTurnTools(e.requestId, e.props.text) : undefined
-    if (!entry && !split.asks.length) return next(e)
-    const surface = e.surface
+    const live = !entry && e.props.isFirstOfReply && liveBand?.plan?.length ? liveBand.plan : undefined
+    if (!entry && !live && !split.asks.length) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     // A row as Claude draws its own: dim words, a target at full strength (a lone call's file or command), the chevron.
     const foldable = (key: string, label: string, body: () => RenderElement[], target?: string) => {
@@ -820,11 +827,13 @@ export const register: Register = on => {
       rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? [el(Text, { key: 'notes' }, only.notes.join(' '))] : []), mark ? `${target} ${mark}` : target))
     } else if (entry?.tools.length) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
     // agy's finished plan, in the chat as Claude's own task list is: a card on the desktop, ☒/☐ rows in the terminal.
-    if (entry?.plan?.length) rows.push(planCard($, e, entry.plan, `agy-plan-${entry.key}`))
+    const plan = entry?.plan?.length ? entry.plan : live
+    if (plan?.length) rows.push(planCard($, e, plan, `agy-plan-${entry?.key ?? 'live'}`))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
-    const body = split.asks.length ? (split.text ? await next({ ...e, props: { ...e.props, text: split.text } }) : null) : await next(e)
+    const shown = split.text.replace(/^\u200b+/, '')
+    const body = shown.trim() ? await next({ ...e, props: { ...e.props, text: shown } }) : null
     // Claude separates each row, and the rows from the text, by one line.
     return el(Box, { flexDirection: 'column', gap: 1 }, ...rows.filter(Boolean), body)
   })
