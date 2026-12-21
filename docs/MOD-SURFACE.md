@@ -4,7 +4,7 @@ Purpose: the weekly local task "agy-mode sürüm takibi" reads THIS file instead
 
 ## What the mod does
 
-`agy-mode` answers a typed prompt with Gemini through Google's Antigravity CLI instead of Claude: always (`/agy on`), or in `auto` (the default) only when Claude yields no answer (usage limit), until Claude's rate-limit window resets. Hydrogen rates the prompt and picks Hydrogen / Neon / Carbon and an effort; `+hydrogen`/`+neon`/`+carbon` force one. Each agy turn runs through an ACP bridge (`bridge/acp.mjs` drives `agy acp`); the older stream-json path is the fallback. agy's permission asks go through Claude Code's rules, mode and dialogs; Claude's MCP tools are offered to agy over a local HTTP MCP server. Slash command: `/agy` (`on`, `off`, `auto`, `log`, `usage`, `undo`). It runs in the CLI and in Claude Desktop's Code tab.
+`agy-mode` answers a typed prompt with Gemini through Google's Antigravity CLI instead of Claude: always (`/agy on`), or in `auto` (the default) only when Claude yields no answer (usage limit), until Claude's rate-limit window resets. Helium rates the prompt and picks Helium / Neon / Carbon and an effort; `+helium`/`+neon`/`+carbon` force one. Each agy turn runs through an ACP bridge (`bridge/acp.mjs` drives `agy acp`); the older stream-json path is the fallback. agy's permission asks go through Claude Code's rules, mode and dialogs; Claude's MCP tools are offered to agy over a local HTTP MCP server. Slash command: `/agy` (`on`, `off`, `auto`, `log`, `usage`, `undo`). It runs in the CLI and in Claude Desktop's Code tab.
 
 ## Claude Code side
 
@@ -14,7 +14,7 @@ Purpose: the weekly local task "agy-mode sürüm takibi" reads THIS file instead
 
 ### `$` API calls used
 
-- `$.process.spawn` (the bridge `node <plugin root>/bridge/acp.mjs`, the stream-json fallback) and `$.process.run` (Hydrogen rating, reply guess, auto-mode verdict fallback, `agy usage --json`, `claude auto-mode config`). Documented as CLI only, works on the Desktop too.
+- `$.process.spawn` (the bridge `node <plugin root>/bridge/acp.mjs`, the stream-json fallback) and `$.process.run` (Helium rating, reply guess, auto-mode verdict fallback, `agy usage --json`, `claude auto-mode config`). Documented as CLI only, works on the Desktop too.
 - `$.tool.check` (rules only; returns `ask` in auto mode), `$.tool.list` (names/descriptions, no input schemas), `$.tool.call({ ...args, tool })` (resolves `{ deny }` / `{ isError }` on failure; NOT judged by Claude's auto-mode classifier).
 - `$.model.classify(prompt, ['ALLOW','BLOCK'])` (Haiku; the auto-mode verdict for agy's asks).
 - `$.ui.ask` (permission dialog, agy's `ask_question`; rejects in `-p`), `$.prompt.suggest` (reply suggestion after agy's closing question).
@@ -38,7 +38,7 @@ Purpose: the weekly local task "agy-mode sürüm takibi" reads THIS file instead
 - ACP messages read (layer 1, `acpEvents` in `lib/acp.mjs`, turns them into agy-mode's own events): `session/update` with `agent_message_chunk`, `agent_thought_chunk`, `tool_call` (`toolCallId`, `name`, `kind`, `args`/`rawInput`; `name === 'ask_question'` with `questions[{question, options, is_multi_select}]`; `name === 'update_steps'` with `args.steps[{status: pending|in_progress|done, title}]`, agy's plan), `tool_call_update` (`status` completed/failed, `rawOutput.exit_code`, completed diffs: whole file in `newText`, `oldText` absent for a new file; used for undo and the `+n −m` mark), `plan` (ACP's own, not seen from agy yet), `usage_update` (`used`, `size`, `_meta.antigravity.turnUsage.totalTokens`); `session/request_permission` (`toolCall`, options of kind `allow_once` / `reject_once`). fs/terminal requests are refused.
 - MCP: agy calls an HTTP MCP server named `claude` (bearer header); it asks before every MCP tool, as `mcp_claude_<tool>` or (agy 1.5.x) through `call_mcp_tool` with kind `execute` and `args.ServerName`/`ToolName`; only `claude` + `claude_tools`/`claude_tool_call` skip the ask.
 - Stream-json events (fallback): stdin `{"event":"user","message":{"content":…}}`; `init` (conversation id), `step_update` (`text_delta`, tool state ACTIVE), `result` (status, error).
-- Model ids `gemini-4-hydrogen|neon|carbon` with effort suffixes `-low|-medium|-high` (no xhigh); Argon deprecated.
+- Model ids `gemini-helium` (agy 1.6.1, no `4-`, replaces Hydrogen) and `gemini-4-neon|carbon` with effort suffixes `-low|-medium|-high` (no xhigh); Argon deprecated.
 - `agy usage --json` output shape (quota shown by `/agy usage`).
 - ACP session id equals the CLI `conversation_id`.
 

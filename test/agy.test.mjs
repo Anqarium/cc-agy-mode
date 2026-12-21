@@ -15,8 +15,8 @@ test("closingQuestion finds the answer's last-line question, parseReplyGuess kee
 import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, invokedSkill, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
-  assert.equal(agyModel(3).id, "gemini-4-hydrogen-medium");
-  assert.equal(agyModel(15).id, "gemini-4-hydrogen-high");
+  assert.equal(agyModel(3).id, "gemini-helium-medium");
+  assert.equal(agyModel(15).id, "gemini-helium-high");
   assert.equal(agyModel(30).id, "gemini-4-neon-medium");
   assert.equal(agyModel(50).id, "gemini-4-neon-high");
   assert.equal(agyModel(88).id, "gemini-4-carbon-high");
@@ -132,12 +132,12 @@ test("skills and rules: a typed skill is recognized, its text wrapped; CLAUDE.md
   assert.equal(agyPrompt("p", "", undefined, ""), "p");
 });
 
-test("forcedGemini: +hydrogen/+neon/+carbon pick the model, the most capable wins", async () => {
+test("forcedGemini: +helium/+neon/+carbon pick the model, the most capable wins", async () => {
   const { forcedGemini, withoutKeywords } = await import("../lib/agy.mjs");
   assert.deepEqual(forcedGemini("+carbon bu hatayı bul"), { model: "gemini-4-carbon", effort: "high", id: "gemini-4-carbon-high", level: "forced" });
   assert.equal(forcedGemini("şunu yap +Neon").id, "gemini-4-neon-medium");
-  assert.equal(forcedGemini("+hydrogen ve +carbon").model, "gemini-4-carbon");
-  assert.equal(forcedGemini("(+hydrogen)").model, "gemini-4-hydrogen");
+  assert.equal(forcedGemini("+helium ve +carbon").model, "gemini-4-carbon");
+  assert.equal(forcedGemini("(+helium)").model, "gemini-helium");
   for (const t of ["carbon fiber", "a+carbon", "x-+neon", "+neonlight", "+carbon.md dosyası", "+opus", "", undefined]) assert.equal(forcedGemini(t), undefined, String(t));
   assert.equal(withoutKeywords("+carbon  bu hatayı  bul +neon"), "bu hatayı bul");
   assert.equal(withoutKeywords("+carbon.md dosyası"), "+carbon.md dosyası");

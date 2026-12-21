@@ -177,7 +177,7 @@ async function record($: EngineInterface, entry: Record<string, unknown>) {
   await $.store.set(LOG_KEY, [...old, { t, ...entry }].slice(-LOG_MAX))
 }
 
-// After an agy answer that ends with a question: Hydrogen guesses the reply and it becomes the prompt box's suggestion
+// After an agy answer that ends with a question: Helium guesses the reply and it becomes the prompt box's suggestion
 // (Claude Code's own guess runs on Claude and is missing for agy's turns). Best effort, never throws.
 async function suggestReply($: EngineInterface, answer: string): Promise<void> {
   const question = closingQuestion(answer)
@@ -191,7 +191,7 @@ async function suggestReply($: EngineInterface, answer: string): Promise<void> {
   }
 }
 
-// Hydrogen rates the prompt (0-100). Never throws: a failed call becomes a note and the default model is used.
+// Helium rates the prompt (0-100). Never throws: a failed call becomes a note and the default model is used.
 async function rate($: EngineInterface, text: string): Promise<{ score?: number; note?: string }> {
   try {
     const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(triageInput(text)), timeoutMs: RATING_MS })
@@ -522,7 +522,7 @@ async function readAutoRules($: EngineInterface): Promise<string | undefined> {
   }
 }
 
-// Auto mode's classifier: Claude's small model while Claude answers, else Gemini Hydrogen through agy, both with Claude
+// Auto mode's classifier: Claude's small model while Claude answers, else Gemini Helium through agy, both with Claude
 // Code's auto mode rules. Undefined when neither gives a verdict (the user is asked then).
 async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict: 'allow' | 'block'; by: string } | undefined> {
   autoRules ??= readAutoRules($)
@@ -538,7 +538,7 @@ async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict:
   try {
     const r = await $.process.run(agyArgv(TRIAGE_MODEL), { stdin: agyInput(prompt), timeoutMs: RATING_MS })
     const verdict = parseVerdict(streamText(r.stdout))
-    if (verdict) return { verdict: verdict as 'allow' | 'block', by: `Hydrogen${suffix}` }
+    if (verdict) return { verdict: verdict as 'allow' | 'block', by: `Helium${suffix}` }
   } catch {
     // no verdict
   }
@@ -680,7 +680,7 @@ async function* answerWithAgy($: EngineInterface, e: TurnStepInput, signal: Abor
   // A model named in the prompt (+carbon) answers without the rating, and its keyword does not go to agy.
   const forced = forcedGemini(t.text)
   if (!forced) {
-    notify($, '🔷 Hydrogen is rating the prompt…', RATING_MS)
+    notify($, '🔷 Helium is rating the prompt…', RATING_MS)
     setSpinner($, 'Rating prompt')
   }
   try {
@@ -848,7 +848,7 @@ export const register: Register = on => {
     return el(Box, { flexDirection: 'column' }, ...rows, inner)
   })
 
-  // A `+hydrogen`/`+neon`/`+carbon` in the draft is painted in its model's color, only while agy would answer the
+  // A `+helium`/`+neon`/`+carbon` in the draft is painted in its model's color, only while agy would answer the
   // prompt (the keyword means nothing to Claude), as auto-model-effort paints `+opus`.
   on('prompt.edit', async ($, e, next) => {
     const r = await next(e)

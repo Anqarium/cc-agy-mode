@@ -23,9 +23,9 @@ test("label, notice, header and names", () => {
   assert.equal(label("on"), "🔷 agy on");
   assert.equal(label("auto", { model: "gemini-4-carbon", effort: "high" }), "💎 Carbon · High");
   assert.equal(labelDetail("auto", { model: "gemini-4-carbon", effort: "high", level: "expert", score: 80 }), "💎 Carbon · High · expert 80 · agy auto");
-  assert.equal(labelDetail("on", { model: "gemini-4-hydrogen", effort: "medium" }), "💧 Hydrogen · Medium · agy on");
+  assert.equal(labelDetail("on", { model: "gemini-helium", effort: "medium" }), "🎈 Helium · Medium · agy on");
   assert.deepEqual(labelStyle("on", { model: "gemini-4-neon" }), { icon: "🔆", color: "claude", bold: true });
-  assert.equal(modelStyle("gemini-4-hydrogen").bold, undefined);
+  assert.equal(modelStyle("gemini-helium").bold, undefined);
   assert.deepEqual(labelStyle("off", { model: "gemini-4-neon" }), {});
   assert.equal(modelStyle("gemini-4-carbon").bold, true);
   assert.match(modeNotice("auto"), /Gemini takes over/);
@@ -106,7 +106,7 @@ test("tool formatting, hiding, summary and spinner label", async () => {
 
   const summary = toolsSummary([
     { kind: "execute", title: "git status", notes: [] },
-    { kind: "execute", title: "git push", notes: ["✓ auto mode (Hydrogen)"] },
+    { kind: "execute", title: "git push", notes: ["✓ auto mode (Helium)"] },
     { kind: "other", title: "File README.md", notes: [] },
     { kind: "claude", title: "claude: send_message", notes: ["✗ blocked by auto mode (Haiku)"] },
   ]);
@@ -115,6 +115,6 @@ test("tool formatting, hiding, summary and spinner label", async () => {
   assert.equal(toolsSummary([{ kind: "edit", title: "a", notes: [] }, { kind: "edit", title: "b", notes: ["✗ denied"] }]), "Edited 2 files, 1 denied");
   assert.equal(toolsSummary([]), "");
 
-  assert.equal(spinnerToolLabel({ kind: "execute", title: "git status" }, 3, "Hydrogen"), "Hydrogen: Running git status (3 tools)");
+  assert.equal(spinnerToolLabel({ kind: "execute", title: "git status" }, 3, "Helium"), "Helium: Running git status (3 tools)");
   assert.equal(spinnerToolLabel({ kind: "edit", title: "File ../../../a/b/c.txt" }, 1, "Neon"), "Neon: Editing c.txt");
 });
