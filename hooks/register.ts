@@ -56,7 +56,6 @@ type ToolEntry = { id?: string; kind: string; name: string; title: string; notes
 // The band above the prompt while agy answers: its plan and its usage (lib/acp.mjs bandUpdate).
 type Band = { plan?: { content: string; status: string }[]; usage?: { used: number; size?: number; turnTokens?: number } }
 let liveBand: Band | undefined
-const PLAN_SEED = '\u200b'
 type PlanItem = { content: string; status: string }
 type TurnTools = { key: string; tools: ToolEntry[]; summary: string; answerHead: string; plan?: PlanItem[] }
 
@@ -111,7 +110,7 @@ function addTool(list: ToolEntry[], item: { id?: string; kind: string; name: str
 function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], answer: string, plan?: PlanItem[]) {
   const summary = tools.length ? toolsSummary(tools) : ''
   if (!summary && !plan?.length) return
-  const answerHead = answer.replace(/^\u200b+/, '').trim().slice(0, 120)
+  const answerHead = answer.trim().slice(0, 120)
   turnToolsList.push({ key, tools: summary ? tools : [], summary, answerHead, ...(plan?.length ? { plan } : {}) })
   if (turnToolsList.length > MAX_TOOL_TURNS) turnToolsList.shift()
   $.ui.invalidate('ui.render')
@@ -120,7 +119,7 @@ function recordTurnTools($: EngineInterface, key: string, tools: ToolEntry[], an
 function findTurnTools(requestId: string, text: string): TurnTools | undefined {
   const cached = byRequestId.get(requestId)
   if (cached) return cached
-  const trimmed = text.replace(/^\u200b+/, '').trim()
+  const trimmed = text.trim()
   for (let i = turnToolsList.length - 1; i >= 0; i--) {
     const candidate = turnToolsList[i]!
     if (matchedKeys.has(candidate.key)) continue
@@ -306,7 +305,6 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
   let stderr = ''
   let buffer = ''
   let answers: { port: number; token: string } | undefined
-  let planSeeded = false
   // Set when the user dismisses a permission dialog (Esc): the turn stops there, the bridge and agy with it.
   const gate: Gate = { allowed, claudeMode, request, earlier, dismissed: false, notes: [] }
   try {
@@ -352,12 +350,6 @@ async function* runBridge($: EngineInterface, e: TurnStepInput, signal: AbortSig
           } else if (line.t === 'tool-end') applyToolEvent(tools, line)
           else if (line.t === 'plan' || line.t === 'usage') {
             setBand($, bandUpdate(liveBand ?? {}, line) as Band)
-            // The plan is drawn in the answer message (a live task card), which exists once the turn has text: until the
-            // answer starts, a zero-width space opens it (AssistantMessage hides it, findTurnTools ignores it).
-            if (line.t === 'plan' && !answer && !planSeeded && !followUp) {
-              planSeeded = true
-              yield say(PLAN_SEED)
-            }
           }
           else if (line.t === 'tool-start') {
             if (line.name === ASK_TOOL) {
@@ -789,8 +781,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const split = splitAskLines(e.props.text)
     const entry = e.props.isFirstOfReply ? findTurnTools(e.requestId, e.props.text) : undefined
-    const live = !entry && e.props.isFirstOfReply && liveBand?.plan?.length ? liveBand.plan : undefined
-    if (!entry && !live && !split.asks.length) return next(e)
+    if (!entry && !split.asks.length) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     // A row as Claude draws its own: dim words, a target at full strength (a lone call's file or command), the chevron.
     const foldable = (key: string, label: string, body: () => RenderElement[], target?: string) => {
@@ -827,13 +818,11 @@ export const register: Register = on => {
       rows.push(foldable(`agy-tools-${entry.key}`, verb, () => (only.notes.length ? [el(Text, { key: 'notes' }, only.notes.join(' '))] : []), mark ? `${target} ${mark}` : target))
     } else if (entry?.tools.length) rows.push(foldable(`agy-tools-${entry.key}`, entry.summary, () => toolLines(entry.tools, t => toolRowText(t.title))))
     // agy's finished plan, in the chat as Claude's own task list is: a card on the desktop, ☒/☐ rows in the terminal.
-    const plan = entry?.plan?.length ? entry.plan : live
-    if (plan?.length) rows.push(planCard($, e, plan, `agy-plan-${entry?.key ?? 'live'}`))
+    if (entry?.plan?.length) rows.push(planCard($, e, entry.plan, `agy-plan-${entry.key}`))
     split.asks.forEach((ask: { question: string; answer?: string }, i: number) =>
       rows.push(foldable(`agy-ask-${e.requestId}-${i}`, askRowLabel(ask), () => [el(Text, { key: 'q' }, ask.question), ...(ask.answer === undefined ? [] : [el(Text, { key: 'a' }, ask.answer)])])),
     )
-    const shown = split.text.replace(/^\u200b+/, '')
-    const body = shown.trim() ? await next({ ...e, props: { ...e.props, text: shown } }) : null
+    const body = split.asks.length ? (split.text ? await next({ ...e, props: { ...e.props, text: split.text } }) : null) : await next(e)
     // Claude separates each row, and the rows from the text, by one line.
     return el(Box, { flexDirection: 'column', gap: 1 }, ...rows.filter(Boolean), body)
   })
@@ -859,7 +848,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const rows: RenderElement[] = []
     const text = notice ?? lasting
-    const band = liveBand ? bandRows({ usage: liveBand.usage }) : [] // the plan itself is drawn in the chat (Spinner)
+    const band = liveBand ? bandRows(liveBand, Math.max(1, Math.min(8, e.props.maxRows - 2))) : []
     if (text && e.surface === 'desktop') {
       // With token-weather running IT draws the label inside its own band row (this hook cannot reach that row).
       const { value: weather } = await $.state.get(weatherReadings)
@@ -873,7 +862,11 @@ export const register: Register = on => {
       }
     }
     if (band.length) {
-      rows.push(el(Box, { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...band.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
+      // While agy works its plan is a card here (the chat has no live slot: the Spinner row is one line high); when the
+      // turn ends the same plan moves into the chat (AssistantMessage).
+      const card = e.surface === 'desktop'
+      const shown = card ? band.map(cardRow) : band
+      rows.push(el(Box, card ? { key: 'agy-band', flexDirection: 'column', paddingX: 1, marginX: 1, borderStyle: 'round', borderDimColor: true } : { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...shown.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
     }
     if (!rows.length) return inner
     return el(Box, { flexDirection: 'column' }, ...rows, inner)
