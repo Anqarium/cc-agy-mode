@@ -842,7 +842,15 @@ export const register: Register = on => {
       }
     }
     if (band.length) {
-      rows.push(el(Box, { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...band.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
+      // Desktop: the plan is a rounded card like the desktop's own task list (✔ done dim, ◯ in progress, ◌ pending);
+      // the terminal keeps Claude's ☒/☐ rows.
+      const card = e.surface === 'desktop'
+      const glyph = (r: { text: string; bold?: boolean }) =>
+        r.text.startsWith('☒ ') ? { ...r, text: `✔ ${r.text.slice(2)}`, strikethrough: false }
+          : r.text.startsWith('☐ ') ? { ...r, text: `${r.bold ? '◯' : '◌'} ${r.text.slice(2)}`, bold: false }
+            : r
+      const shown = card ? band.map(glyph) : band
+      rows.push(el(Box, card ? { key: 'agy-band', flexDirection: 'column', paddingX: 1, marginX: 1, borderStyle: 'round', borderDimColor: true } : { key: 'agy-band', flexDirection: 'column', paddingX: 1 }, ...shown.map((r: { text: string; bold?: boolean; dimColor?: boolean; strikethrough?: boolean }, i: number) => el(Text, { key: `b${i}`, bold: r.bold, dimColor: r.dimColor, strikethrough: r.strikethrough, wrap: 'truncate-end' }, r.text))))
     }
     if (!rows.length) return inner
     return el(Box, { flexDirection: 'column' }, ...rows, inner)
