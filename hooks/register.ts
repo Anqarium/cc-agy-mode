@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, COMMAND_STYLE, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, mcpResult, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { askRowLabel, bandRows, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -460,7 +460,7 @@ async function claudeTool($: EngineInterface, line: { id: number; tool: string; 
     // The server's own error text says what was wrong; the argument names that worked before help the retry.
     if (result.isError) return mcpText(`${toolResultText(result)}${argsHint(known, tool)}`, true)
     await $.store.set(TOOL_ARGS_KEY, learnArgs(known, tool, args)).catch(() => {})
-    return mcpText(toolResultText(result))
+    return mcpResult(result)
   } catch (error) {
     return mcpText(`${String(error).slice(0, 2000)}${argsHint(known, tool)}`, true)
   }

@@ -353,3 +353,15 @@ test("the context reading stays in the live band only, never in the answer; the 
   assert.deepEqual(bandRows({ plan: band.plan }).map((r) => r.text), ["☒ Edit a.txt", "☐ Run echo"]);
   assert.equal(usageText(undefined), undefined);
 });
+
+test("mcpResult passes a screenshot on as an image block, other results as text", async () => {
+  const { mcpResult } = await import("../lib/acp.mjs");
+  const image = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AAAA" } };
+  assert.deepEqual(mcpResult({ result: [{ type: "text", text: "captured" }, image], text: "captured" }).content, [
+    { type: "text", text: "captured" },
+    { type: "image", data: "AAAA", mimeType: "image/jpeg" },
+  ]);
+  assert.deepEqual(mcpResult({ result: "ok" }).content, [{ type: "text", text: "ok" }]);
+  const huge = { ...image, source: { ...image.source, data: "A".repeat(4_000_001) } };
+  assert.match(mcpResult({ result: [huge] }).content[0].text, /too large/);
+});
