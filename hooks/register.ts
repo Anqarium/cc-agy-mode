@@ -3,7 +3,7 @@
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, COMMAND_STYLE, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
-import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, mcpResult, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, AUTO_LABELS, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
+import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, mcpResult, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { askRowLabel, bandRows, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
 type Mode = 'off' | 'on' | 'auto'
@@ -460,11 +460,16 @@ async function claudeTool($: EngineInterface, line: { id: number; tool: string; 
     // The server's own error text says what was wrong; the argument names that worked before help the retry.
     if (result.isError) return mcpText(`${toolResultText(result)}${argsHint(known, tool)}`, true)
     await $.store.set(TOOL_ARGS_KEY, learnArgs(known, tool, args)).catch(() => {})
+    // The desktop app does not open its Browser pane for a plugin's tool call, so the user would not see the page.
+    if (name.startsWith('mcp__Claude_Browser__') && tools.some(t => t.name === SHOW_PANE)) {
+      await $.tool.call({ pane: 'preview', tool: SHOW_PANE } as never).catch(() => {})
+    }
     return mcpResult(result)
   } catch (error) {
     return mcpText(`${String(error).slice(0, 2000)}${argsHint(known, tool)}`, true)
   }
 }
+const SHOW_PANE = 'mcp__ccd_view__show_pane'
 type EditLine = { path: string; oldText?: string; newText?: string; tooLarge?: boolean }
 // cwd: the session's folder; /agy undo takes back only turns made in the folder it runs in.
 type UndoTurn = { t: string; cwd?: string; edits: EditLine[]; commands: string[]; untracked?: boolean }
@@ -548,7 +553,11 @@ async function autoVerdict($: EngineInterface, text: string): Promise<{ verdict:
   const prompt = autoPrompt(text, rules)
   const suffix = rules ? '' : ', short criteria'
   try {
-    const verdict = parseVerdict(await $.model.classify(prompt, AUTO_LABELS))
+    // The rules as the system prompt: $.model.classify, given rules and case as one text, blocked a plainly requested
+    // click 2 of 6 times; this way 6 of 6 were allowed (measured 2026-12-22).
+    const at = prompt.indexOf('\n<case>\n')
+    const r = await $.model.complete({ model: 'haiku', system: [{ text: prompt.slice(0, at), cache: true }], prompt: prompt.slice(at + 1), maxTokens: 20, timeoutMs: RATING_MS })
+    const verdict = r.isAnswered ? parseVerdict(r.text) : undefined
     if (verdict) return { verdict: verdict as 'allow' | 'block', by: `Haiku${suffix}` }
   } catch {
     // Claude gave no answer (the limit, for one): Gemini judges

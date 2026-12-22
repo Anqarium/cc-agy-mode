@@ -365,3 +365,9 @@ test("mcpResult passes a screenshot on as an image block, other results as text"
   const huge = { ...image, source: { ...image.source, data: "A".repeat(4_000_001) } };
   assert.match(mcpResult({ result: [huge] }).content[0].text, /too large/);
 });
+
+test("parseVerdict takes the word on the first line, with a reason below it or not", async () => {
+  const { parseVerdict } = await import("../lib/acp.mjs");
+  assert.equal(parseVerdict("BLOCK\n\nThe user asked only to look."), "block");
+  assert.equal(parseVerdict("ALLOW or BLOCK"), undefined);
+});
