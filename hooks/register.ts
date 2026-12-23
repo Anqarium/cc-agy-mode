@@ -2,7 +2,7 @@
 // the Claude limit runs out. /agy on: every prompt; /agy auto: Claude first, Gemini when a Claude request gives no
 // answer. The logic and the texts live in lib/ (pure, tested with Node); this file is the thin mod code.
 import type { EngineInterface, Register, RenderElement, Timer, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
-import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, COMMAND_STYLE, claudeDownUntil, historyText, imageBlocks, imageExt, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
+import { TRIAGE_MODEL, agyArgv, closingQuestion, parseReplyGuess, replyGuessInput, agyEvent, agyInput, agyModel, forcedGemini, keywordSpans, withoutKeywords, agyPrompt, COMMAND_STYLE, claudeDownUntil, historyText, imageBlocks, imageExt, newToAgy, imageNote, invokedSkill, isActive, parseTriage, routeFor, rulesText, skillPrompt, splitLines, streamText, triageInput } from '../lib/agy.mjs'
 import { ALLOW, ALLOW_SESSION, ASK_TOOL, DENY, agyMode, applyToolEvent, bandUpdate, eventChunks, finishTools, answersPrompt, askReply, argsHint, learnArgs, toolsIntro, toolsSignature, bridgeRequest, claudeCheck, mcpText, mcpResult, ownToolAsk, permissionKey, permissionQuestion, toolListText, toolResultText, autoCase, autoPrompt, autoRulesText, parseVerdict, recentTurns, trimUndo, turbo, unasked, undoStep } from '../lib/acp.mjs'
 import { askRowLabel, bandRows, chevron, toolRowSuffix, splitAskLines, toolRowParts, toolRowText, agyCommand, displayName, formatToolTitle, isHiddenTool, label, labelDetail, labelStyle, logSummary, modelStyle, modeNotice, spinnerToolLabel, takeoverNotice, toolsSummary, undoSummary, usageSummary } from '../lib/text.mjs'
 
@@ -648,7 +648,8 @@ async function removeDir($: EngineInterface, dir: string): Promise<void> {
 }
 
 // The user's CLAUDE.md files, as Claude Code loads them: the user's own (~/.claude, or CLAUDE_CONFIG_DIR) and the
-// project's. A missing file is skipped.
+// project's. A missing file is skipped, and so is one agy already loads as its own rules (~/.gemini/GEMINI.md, or the
+// project's AGENTS.md / GEMINI.md).
 async function readRules($: EngineInterface): Promise<{ path: string; text: string }[]> {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
   const configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : undefined)
@@ -661,7 +662,15 @@ async function readRules($: EngineInterface): Promise<{ path: string; text: stri
       // not there
     }
   }
-  return files
+  const own: string[] = []
+  for (const path of [...(home ? [`${home}/.gemini/GEMINI.md`] : []), 'AGENTS.md', 'GEMINI.md']) {
+    try {
+      own.push(await $.fs.read(path))
+    } catch {
+      // not there
+    }
+  }
+  return newToAgy(files, own)
 }
 
 // The session's state, one object so top-level functions (which may take $) can read and change it.

@@ -12,7 +12,7 @@ test("closingQuestion finds the answer's last-line question, parseReplyGuess kee
   assert.match(replyGuessInput("Q?", "A"), /<question>Q\?<\/question>/);
 });
 
-import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, invokedSkill, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
+import { AGY_DEFAULT, RESET_MARGIN_MS, RETRY_CLAUDE_MS, claudeDownUntil, imageBlocks, imageExt, imageNote, invokedSkill, newToAgy, rulesText, skillPrompt, agyArgv, agyEvent, agyInput, agyModel, agyPrompt, historyText, isActive, levelFor, parseTriage, routeFor, splitLines, streamText, triageInput, TRIAGE_CHARS } from "../lib/agy.mjs";
 
 test("agyModel: the rating's level picks the Gemini model; no rating the default", () => {
   assert.equal(agyModel(3).id, "gemini-helium-medium");
@@ -130,6 +130,16 @@ test("skills and rules: a typed skill is recognized, its text wrapped; CLAUDE.md
   assert.ok(agyPrompt("p", "", undefined, "RULES").startsWith("RULES\n\np"));
   assert.ok(agyPrompt("p", "H", undefined, "RULES").startsWith("RULES\n\nEarlier"));
   assert.equal(agyPrompt("p", "", undefined, ""), "p");
+});
+
+test("newToAgy: a file agy already loads as its own rules is not sent again", () => {
+  const files = [{ path: "g/CLAUDE.md", text: "a\r\nb\n" }, { path: "CLAUDE.local.md", text: "local" }];
+  assert.deepEqual(newToAgy(files, ["a\nb"]).map((f) => f.path), ["CLAUDE.local.md"]);
+  assert.equal(newToAgy(files, ["a\nc"]).length, 2);
+  assert.equal(newToAgy(files, []).length, 2);
+  // agy would cut its copy, so the file still goes.
+  const long = "ş".repeat(12001);
+  assert.equal(newToAgy([{ path: "g/CLAUDE.md", text: long }], [long]).length, 1);
 });
 
 test("forcedGemini: +helium/+neon/+carbon pick the model, the most capable wins", async () => {
