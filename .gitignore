@@ -163,3 +163,4 @@ vite.config.ts.timestamp-*
 .claude-plugin/types/
 /tsconfig.json
 CLAUDE.md
+AGENTS.md
